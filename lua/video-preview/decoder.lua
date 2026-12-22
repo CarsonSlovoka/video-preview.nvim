@@ -31,7 +31,7 @@ end
 
 local function args(path, cfg, position, single)
   local scale = ('scale=%d:%d:force_original_aspect_ratio=decrease:flags=bilinear,setsar=1')
-    :format(cfg.width, cfg.height)
+      :format(cfg.width, cfg.height)
   local filters = single and scale or ('fps=%d:start_time=0:eof_action=pass,'):format(cfg.fps) .. scale
   local a = {
     '-nostdin', '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'file',
@@ -49,7 +49,7 @@ end
 
 -- Pace reads rather than queueing an entire movie on the main loop. Libuv
 -- backpressure blocks the writer while the next PNG waits for its deadline.
-function M.start(path, cfg, position, single, on_frame, on_end)
+function M.start(path, cfg, position, single, on_frame, on_end, clock)
   local out, err = assert(uv.new_pipe(false)), assert(uv.new_pipe(false))
   local timer = assert(uv.new_timer())
   local parser = PNG.new(4 * cfg.width * cfg.height + 65536)
@@ -81,6 +81,11 @@ function M.start(path, cfg, position, single, on_frame, on_end)
       finish(errors ~= '' and errors or 'FFmpeg 解碼失敗')
     elseif #parser.bytes > 0 then
       finish('FFmpeg 傳回不完整的 PNG')
+    elseif clock and count > 0 then
+      -- The last PNG marks the start of the last frame, not its end.
+      local t = clock()
+      local tail = t and math.min(1 / cfg.fps, position + count / cfg.fps - t) or 0
+      timer:start(math.max(0, math.ceil(tail * 1000)), 0, function() finish() end)
     else
       finish()
     end
@@ -96,18 +101,34 @@ function M.start(path, cfg, position, single, on_frame, on_end)
       return
     end
     if data then out:read_stop() end
+    local stamp = position + count / cfg.fps
+    local present
+    local function wait(ms)
+      timer:start(ms, 0, vim.schedule_wrap(present))
+    end
+    present = function()
+      if stopped then return end
+      local drop = false
+      if clock then
+        local master = clock(stamp)
+        if stopped then return end
+        if not master then return wait(12) end
+        local ahead = stamp - master
+        if ahead > 0.002 then return wait(math.min(30, math.ceil(ahead * 1000))) end
+        -- A display stall must not make the audio wait for obsolete PNGs.
+        drop = count > 0 and ahead < -math.max(0.08, 1 / cfg.fps)
+      end
+      if not drop then
+        local sent, problem = pcall(on_frame, frame, stamp)
+        if not sent then return finish(tostring(problem)) end
+      end
+      count = count + 1
+      if not clock then deadline = math.max(deadline + interval, uv.hrtime()) end
+      consume()
+    end
     local now = uv.hrtime()
     deadline = deadline or now
-    local delay = math.max(0, math.ceil((deadline - now) / 1e6))
-    timer:start(delay, 0, vim.schedule_wrap(function()
-      if stopped then return end
-      local sent, problem = pcall(on_frame, frame, position + count / cfg.fps)
-      if not sent then return finish(tostring(problem)) end
-      count = count + 1
-      -- Limit catch-up after a blocked UI.
-      deadline = math.max(deadline + interval, uv.hrtime())
-      consume()
-    end))
+    wait(clock and 0 or math.max(0, math.ceil((deadline - now) / 1e6)))
   end
 
   read = function(problem, data)

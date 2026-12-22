@@ -11,16 +11,26 @@ local function geometry(s)
   local width = math.max(1, math.min(vim.o.columns - 4, math.floor(vim.o.columns * 0.84)))
   local height = math.max(1, math.min(vim.o.lines - vim.o.cmdheight - 4, math.floor(vim.o.lines * 0.8)))
   return {
-    relative = 'editor', width = width, height = height,
+    relative = 'editor',
+    width = width,
+    height = height,
     row = math.max(0, math.floor((vim.o.lines - vim.o.cmdheight - height - 2) / 2)),
     col = math.max(0, math.floor((vim.o.columns - width - 2) / 2)),
-    border = 'rounded', title = ' ' .. s.name .. ' ', title_pos = 'center',
+    border = 'rounded',
+    title = ' ' .. s.name .. ' ',
+    title_pos = 'center',
   }
 end
 
 function M.status(s)
   local state = s.ended and '結束' or s.paused and '暫停' or '播放'
   local text = (' %s  %s / %s '):format(state, clock(s.pos), clock(s.duration))
+  if s.audio then
+    local sound = s.muted and '靜音' or ('音量 %d%%'):format(s.volume)
+    text = text .. (' %s  %+d ms '):format(sound, s.delay)
+  elseif s.audio_error then
+    text = text .. ' 無聲 · ' .. s.audio_error .. ' '
+  end
   local keys = (' Space 暫停/繼續  h/l ±%g 秒  r 重播  q 關閉 '):format(s.cfg.seek)
   if vim.fn.strdisplaywidth(text .. keys) <= api.nvim_win_get_width(s.win) then
     text = text .. keys
@@ -41,7 +51,9 @@ local function placement(s)
   return {
     row = pos[1] + 2 + math.floor((h - rows) / 2),
     col = pos[2] + 2 + math.floor((w - cols) / 2),
-    width = cols, height = rows, zindex = 50,
+    width = cols,
+    height = rows,
+    zindex = 50,
   }
 end
 
@@ -67,7 +79,8 @@ function M.create(s, actions, close)
     })
   end
   api.nvim_create_autocmd('VimResized', {
-    group = s.group, callback = function()
+    group = s.group,
+    callback = function()
       api.nvim_win_set_config(s.win, geometry(s))
       M.status(s)
       if s.id then vim.ui.img.set(s.id, placement(s)) end

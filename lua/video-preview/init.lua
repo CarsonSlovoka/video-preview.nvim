@@ -1,4 +1,5 @@
 local decoder = require('video-preview.decoder')
+local Audio = require('video-preview.audio')
 local view = require('video-preview.view')
 local M = {}
 local current
@@ -11,6 +12,15 @@ local defaults = {
   seek = 5,
   cell_ratio = 2,
   check_terminal = true,
+  audio = {
+    enabled = false,
+    backend = 'mpv',
+    mpv = 'mpv',
+    volume = 80,
+    muted = false,
+    delay = 0,
+    fallback = true,
+  },
 }
 local config = defaults
 
@@ -19,7 +29,23 @@ function M.setup(opts)
   for k in pairs(opts) do
     assert(defaults[k] ~= nil, 'video-preview 未知設定 ' .. tostring(k))
   end
-  local cfg = vim.tbl_extend('force', defaults, opts)
+  opts = vim.deepcopy(opts)
+  if type(opts.audio) == 'boolean' then opts.audio = { enabled = opts.audio } end
+  if opts.audio ~= nil then vim.validate('audio', opts.audio, 'table') end
+  for k in pairs(opts.audio or {}) do
+    assert(defaults.audio[k] ~= nil, 'video-preview 未知音訊設定 ' .. tostring(k))
+  end
+  local cfg = vim.tbl_deep_extend('force', defaults, opts)
+  local a = cfg.audio
+  assert(a.backend == 'mpv', '目前只支援 mpv')
+  for _, key in ipairs({ 'enabled', 'muted', 'fallback' }) do
+    vim.validate('audio.' .. key, a[key], 'boolean')
+  end
+  vim.validate('audio.mpv', a.mpv, 'string')
+  assert(type(a.volume) == 'number' and a.volume >= 0 and a.volume <= 100
+    and a.volume % 1 == 0, '音量須為 0 至 100 的整數')
+  assert(type(a.delay) == 'number' and math.abs(a.delay) <= 5000
+    and a.delay % 1 == 0, '偏移須為正負 5000 毫秒內的整數')
   local function check(key, lo, hi, integer)
     local x = cfg[key]
     assert(type(x) == 'number' and x >= lo and x <= hi and (not integer or x % 1 == 0),
@@ -52,6 +78,7 @@ local function close(s, deferred)
   if not s or current ~= s then return end
   current = nil
   cancel(s)
+  if s.audio then s.audio:close() end
   if s.probe then s.probe:close() end
   view.destroy(s, deferred)
 end
@@ -60,12 +87,31 @@ function M.stop()
   close(current, false)
 end
 
-local function play(s, at, paused)
+local function play(s, at, paused, keep_audio)
   cancel(s)
   local serial = s.serial
   local limit = s.duration and math.max(0, s.duration - 1 / s.cfg.fps) or math.huge
   local target = math.max(0, math.min(at, limit))
   s.paused, s.ended, s.pos = paused, false, target
+  local clock
+  if s.audio then
+    if paused then
+      s.audio:hold()
+    else
+      if not keep_audio then s.audio:cue(target, s.delay) end
+      clock = function(stamp)
+        local t = s.audio and s.audio:clock()
+        -- After a long UI stall, seek only FFmpeg. Leave mpv playing.
+        if stamp and t and t - stamp > 1 and t < limit and
+            (not s.resync or vim.uv.hrtime() - s.resync > 2e9) then
+          s.resync = vim.uv.hrtime()
+          play(s, t, false, true)
+          return nil
+        end
+        return t
+      end
+    end
+  end
   view.status(s)
   s.cancel = decoder.start(s.path, s.cfg, target, paused, function(frame, timestamp)
     if current ~= s or serial ~= s.serial then return end
@@ -87,8 +133,25 @@ local function play(s, at, paused)
       s.pos, s.ended, s.paused = s.duration or s.last, true, true
       s.duration = s.duration or s.last
     end
+    if s.ended and s.audio then s.audio:hold() end
     view.status(s)
-  end)
+  end, clock)
+end
+
+local function audio_error(s, reason)
+  if current ~= s then return false end
+  if s.audio then s.audio:close() end
+  s.audio, s.audio_error = nil, reason
+  if not s.cfg.audio.fallback then
+    close(s)
+    return warn(reason)
+  end
+  if s.ended or s.paused then
+    view.status(s)
+  else
+    play(s, s.pos, false)
+  end
+  return true
 end
 
 function M.toggle()
@@ -100,6 +163,7 @@ function M.toggle()
     play(s, s.pos, false)
   elseif s.id and s.last == s.pos then
     cancel(s)
+    if s.audio then s.audio:hold() end
     s.paused = true
     view.status(s)
   else
@@ -117,6 +181,33 @@ function M.restart()
   if current then play(current, 0, false) end
 end
 
+function M.mute()
+  local s = current
+  if not s or not s.audio then return end
+  s.muted = not s.muted
+  s.audio:set('mute', s.muted)
+  view.status(s)
+end
+
+function M.volume(delta)
+  local s = current
+  if not s or not s.audio then return end
+  assert(type(delta) == 'number' and delta % 1 == 0, '音量增減須為整數')
+  s.volume = math.max(0, math.min(100, s.volume + delta))
+  s.audio:set('volume', s.volume)
+  view.status(s)
+end
+
+-- Positive values delay the sound. mpv is audio-only, so adjust the seek
+-- target and presentation clock together instead of using mpv's video sync.
+function M.offset(delta)
+  local s = current
+  if not s or not s.audio then return end
+  assert(delta == nil or (type(delta) == 'number' and delta % 1 == 0), '請指定整數毫秒')
+  s.delay = delta and math.max(-5000, math.min(5000, s.delay + delta)) or 0
+  if not s.paused then play(s, s.pos, false) else view.status(s) end
+end
+
 function M.status()
   local s = current
   if not s then return nil end
@@ -128,10 +219,23 @@ function M.status()
     ended = s.ended,
     win = s.win,
     buf = s.buf,
+    audio = {
+      enabled = s.audio ~= nil,
+      ready = s.audio ~= nil and s.audio.loaded == true,
+      muted = s.muted,
+      volume = s.volume,
+      delay = s.delay,
+      pts = s.audio and s.audio.pts or nil,
+      error = s.audio_error,
+    },
   }
 end
 
-function M.open(path)
+function M.open(path, opts)
+  opts = opts or {}
+  local sound = opts.audio
+  if sound == nil then sound = config.audio.enabled end
+  vim.validate('audio', sound, 'boolean')
   if vim.fn.has('nvim-0.13') == 0 or not vim.ui.img or not vim.ui.img.set or not vim.ui.img.del then
     return warn('需要 Neovim 0.13 以上及 vim.ui.img')
   end
@@ -157,15 +261,24 @@ function M.open(path)
     pos = 0,
     cfg = config,
     serial = 0,
+    muted = config.audio.muted,
+    volume = config.audio.volume,
+    delay = config.audio.delay,
   }
   current = s
-  local ok, problem = pcall(function()
+  local ok, result = pcall(function()
     view.create(s, {
       ['<Space>'] = { M.toggle, '暫停或繼續播放' },
       h = { function() M.seek(-s.cfg.seek) end, '倒退' },
       l = { function() M.seek(s.cfg.seek) end, '快進' },
       r = { M.restart, '從頭播放' },
       q = { M.stop, '關閉影片預覽' },
+      m = { M.mute, '切換靜音' },
+      ['+'] = { function() M.volume(5) end, '音量增加 5%' },
+      ['-'] = { function() M.volume(-5) end, '音量減少 5%' },
+      ['['] = { function() M.offset(-50) end, '聲音提前 50 毫秒' },
+      [']'] = { function() M.offset(50) end, '聲音延後 50 毫秒' },
+      ['<Bslash>'] = { function() M.offset() end, '重設影音偏移' },
     }, function(deferred) close(s, deferred) end)
     s.probe = decoder.probe(path, s.cfg, function(duration)
       if current == s then
@@ -173,13 +286,19 @@ function M.open(path)
         view.status(s)
       end
     end)
+    if sound then
+      local reason
+      s.audio, reason = Audio.open(path, s.cfg.audio, function(message) audio_error(s, message) end)
+      if not s.audio then return audio_error(s, reason) end
+    end
     play(s, 0, false)
+    return true
   end)
   if not ok then
     close(s)
-    return warn(problem)
+    return warn(result)
   end
-  return true
+  return result
 end
 
 return M

@@ -12,7 +12,7 @@ local function chunk(kind, data)
   return u32(#data) .. kind .. data .. 'CRC!'
 end
 local fake = '\137PNG\r\n\26\n' .. chunk('IHDR', u32(2) .. u32(3) .. '12345')
-  .. chunk('IDAT', 'abc\0IEND\0') .. chunk('IEND', '')
+    .. chunk('IDAT', 'abc\0IEND\0') .. chunk('IEND', '')
 local p = P.new(256)
 for i = 1, #fake - 1 do assert(not p:take(fake:sub(i, i))) end
 local one = p:take(fake:sub(-1) .. fake)

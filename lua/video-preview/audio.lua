@@ -1,0 +1,210 @@
+-- mpv owns the audio device and clock. Only newline-delimited JSON travels
+-- over the anonymous socket pair. Never create a filesystem IPC endpoint.
+local uv = vim.uv
+local Audio = {}
+Audio.__index = Audio
+
+local function now()
+  return uv.hrtime() / 1e9
+end
+
+local function close(h)
+  if h and not h:is_closing() then h:close() end
+end
+
+function Audio:close()
+  if self.closed then return end
+  self.closed = true
+  close(self.timer)
+  close(self.pipe)
+  -- mpv also exits on IPC EOF. Do not leave a child behind on VimLeavePre.
+  if self.proc and not self.proc:is_closing() then
+    self.proc:kill('sigkill')
+  end
+end
+
+function Audio:fail(reason)
+  if self.closed then return end
+  self:close()
+  vim.schedule(function() self.failure(reason) end)
+end
+
+function Audio:send(cmd, id)
+  if self.closed then return end
+  local line = vim.json.encode({ command = cmd, request_id = id or 0 }) .. '\n'
+  local ok, result = pcall(self.pipe.write, self.pipe, line, function(err)
+    if err then self:fail('mpv 通訊中斷') end
+  end)
+  if not ok or not result then self:fail('無法傳送 mpv 指令') end
+end
+
+function Audio:set(key, value)
+  self:send({ 'set_property', key, value })
+end
+
+function Audio:timeout()
+  if self.closed then return end
+  self.timer:start(5000, 0, function() self:fail('mpv 載入或定位逾時') end)
+end
+
+-- Invalidate seek replies and samples still in flight on pause or rapid seeks.
+function Audio:hold()
+  self.generation = self.generation + 1
+  self.target, self.ack, self.ready, self.running = nil, false, false, false
+  self.anchor, self.sample, self.pts = nil, nil, nil
+  if self.closed then return end
+  if self.loaded then self.timer:stop() end
+  self:set('pause', true)
+end
+
+function Audio:locate()
+  if not self.loaded or not self.target or self.closed then return end
+  self:timeout()
+  local offset = math.max(0, self.target - self.delay)
+  self:send({ 'seek', offset, 'absolute+exact' }, self.generation * 2)
+end
+
+function Audio:cue(pos, delay_ms)
+  self:hold()
+  self.target, self.delay = pos, delay_ms / 1000
+  self:locate()
+end
+
+-- Called by the decoder only after a complete PNG is available. Wait for the
+-- matching mpv seek, then release audio. A positive delay may require silence
+-- at the start of the clip rather than a negative seek.
+function Audio:clock()
+  if self.closed or not self.ready then return nil end
+  local t = now()
+  if not self.anchor then
+    self.anchor = t
+    local wait = math.max(0, self.delay - self.target)
+    local generation = self.generation
+    local function resume()
+      if not self.closed and generation == self.generation then
+        self:send({ 'set_property', 'pause', false }, generation * 2 + 1)
+      end
+    end
+    if wait > 0 then
+      self.timer:start(math.floor(wait * 1000 + 0.5), 0, resume)
+    else
+      resume()
+    end
+  end
+  if self.sample then return self.pts + self.delay + (t - self.sample) end
+  return self.target + (t - self.anchor)
+end
+
+function Audio:message(msg, received)
+  local event, id = msg.event, msg.request_id
+  if event == 'end-file' or event == 'shutdown' then
+    return self:fail('沒有可播放的音軌或音訊裝置')
+  elseif event == 'playback-restart' then
+    if not self.checked then
+      self.checked = true
+      self:send({ 'get_property', 'current-ao' }, 1)
+    elseif self.ack and self.target then
+      self.ready, self.ack = true, false
+      self.timer:stop()
+    end
+  elseif event == 'property-change' and msg.name == 'audio-pts' then
+    -- Between audio updates, interpolate with monotonic time. Keep advancing
+    -- from the last sample if the audio track ends before the video.
+    if self.running and type(msg.data) == 'number' then
+      self.pts, self.sample = msg.data, received
+    end
+  elseif id == 1 then
+    if msg.error ~= 'success' or type(msg.data) ~= 'string' or msg.data == '' then
+      return self:fail('找不到可用的音訊輸出')
+    end
+    self.timer:stop()
+    self.loaded = true
+    self:send({ 'observe_property', 1, 'audio-pts' })
+    self:locate()
+  elseif id == self.generation * 2 and self.target then
+    if msg.error ~= 'success' then return self:fail('mpv 無法跳轉') end
+    self.ack = true
+  elseif id == self.generation * 2 + 1 and self.target then
+    if msg.error ~= 'success' then return self:fail('mpv 無法繼續播放') end
+    self.running = true
+  elseif id == 0 and msg.error ~= 'success' then
+    self:fail('mpv 無法執行音訊指令')
+  end
+end
+
+function Audio:read(data)
+  self.pending = self.pending .. data
+  while not self.closed do
+    local i = self.pending:find('\n', 1, true)
+    if not i then
+      if #self.pending > 1024 * 1024 then self:fail('mpv 回覆過長') end
+      break
+    end
+    local line = self.pending:sub(1, i - 1)
+    self.pending = self.pending:sub(i + 1)
+    local ok, msg = pcall(vim.json.decode, line)
+    if not ok or type(msg) ~= 'table' then return self:fail('mpv 回覆格式錯誤') end
+    self:message(msg, now())
+  end
+end
+
+function Audio.open(path, cfg, failure)
+  if vim.fn.executable(cfg.mpv) ~= 1 then return nil, '找不到 mpv' end
+  if not uv.socketpair or vim.fn.has('win32') == 1 then
+    return nil, '系統不支援匿名 Unix socket'
+  end
+  local env = {}
+  for k, v in pairs(vim.fn.environ()) do
+    if k ~= 'FFREPORT' then env[#env + 1] = k .. '=' .. v end
+  end
+  local args = {
+    '--no-config', '--no-load-scripts', '--no-ytdl', '--no-terminal',
+    '--no-autoload-files', '--no-embeddedfonts', '--no-save-watch-history',
+    '--no-video', '--audio-display=no', '--audio-file-auto=no',
+    '--no-sub', '--sub-auto=no', '--no-osc', '--osd-level=0',
+    '--cache=no', '--cache-on-disk=no', '--resume-playback=no',
+    '--save-position-on-quit=no', '--keep-open=yes', '--pause=yes',
+    '--volume=' .. cfg.volume, '--mute=' .. (cfg.muted and 'yes' or 'no'),
+    '--input-ipc-client=fd://3', '--', path,
+  }
+  local fds = uv.socketpair(nil, nil, { nonblock = true }, {})
+  if not fds then return nil, '無法建立匿名通訊管線' end
+  local self = setmetatable({
+    timer = uv.new_timer(),
+    pipe = uv.new_pipe(false),
+    generation = 0,
+    pending = '',
+    failure = failure,
+  }, Audio)
+  if not self.pipe or not self.timer or not self.pipe:open(fds[1]) then
+    uv.fs_close(fds[1])
+    uv.fs_close(fds[2])
+    self:close()
+    return nil, '無法開啟匿名通訊管線'
+  end
+  local ok, child = pcall(uv.spawn, cfg.mpv, {
+    args = args, env = env, stdio = { nil, nil, nil, fds[2] },
+  }, function()
+    close(self.proc)
+    self:fail('mpv 已結束，請檢查音軌與音訊裝置')
+  end)
+  uv.fs_close(fds[2]) -- only the child keeps the other end as fd 3
+  if not ok or not child then
+    self:close()
+    return nil, '無法啟動 mpv'
+  end
+  self.proc = child
+  self:timeout()
+  local reading = self.pipe:read_start(function(err, data)
+    if self.closed then return end
+    if err or not data then return self:fail('mpv 已中斷連線') end
+    self:read(data)
+  end)
+  if not reading then
+    self:close()
+    return nil, '無法讀取 mpv 通訊管線'
+  end
+  return self
+end
+
+return Audio
