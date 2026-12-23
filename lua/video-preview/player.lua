@@ -33,8 +33,8 @@ function M.layout(s, opts)
   opts.row = math.max(0, math.floor((vim.o.lines - vim.o.cmdheight - opts.height - 2) / 2))
   opts.col = math.max(0, math.floor((vim.o.columns - opts.width - 2) / 2))
   opts.title = ' 音樂播放 '
-  local help = (' Space 暫停 / 繼續   h l ±%g 秒   r 重播   m 靜音   + - 音量   q 關閉 '):format(s.cfg.seek)
-  opts.footer = width(help) <= opts.width and help or ' Space 暫停 / 繼續   q 關閉 '
+  local help = (' Space 暫停/繼續  h/l ±%g 秒  r 重播  m 靜音  +/- 音量  Esc 隱藏  q 關閉 '):format(s.cfg.seek)
+  opts.footer = width(help) <= opts.width and help or ' Space 暫停/繼續  Esc 隱藏  q 關閉 '
   opts.footer_pos = 'center'
   return opts
 end

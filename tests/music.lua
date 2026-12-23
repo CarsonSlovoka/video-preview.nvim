@@ -132,6 +132,22 @@ press('q')
 finish()
 print('PASS one in-memory cover, metadata, bar, all keys, natural EOF and cleanup')
 
+cmd('AudioPreview', tagged)
+wait(function(x) return active(x) and x.cover end, 'cover before hiding')
+local before, jobs, art, sent = m.status(), players, covers, images
+vim.cmd('wincmd w')
+assert(m.status().hidden and not m.status().cover and images == deletions)
+wait(function(x) return active(x) and x.position > before.position + 0.2 end, 'hidden song')
+vim.cmd('doautocmd VimResized')
+assert(images == sent and api.nvim_get_current_win() ~= before.win)
+vim.cmd('VideoPreviewShow')
+assert(m.status().cover and images == sent + 1 and covers == art and players == jobs)
+assert(api.nvim_get_current_win() == before.win and text():find(before.title, 1, true))
+press('<Esc>')
+vim.cmd('VideoPreviewStop')
+finish()
+print('PASS hidden music, restore artwork without decoding again, hidden stop')
+
 for i = 2, #files do
   cmd('AudioPreview', files[i])
   wait(function(x) return active(x) and x.cover end, 'additional format')

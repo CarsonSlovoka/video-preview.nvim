@@ -75,6 +75,9 @@ unzip video-preview.nvim.zip -d "$dest"
 - `:AudioPreview`　指定音樂播放器，即使檔案包含影片也只播放聲音
 - `:VideoPreviewAudio`　單次開啟聲音，不改變預設值
 - `:VideoPreviewSilent`　單次強制無聲，不啟動 mpv，遇到純音訊檔會提示改用 AudioPreview
+- `:VideoPreviewHide`　隱藏播放器，保留目前的播放或暫停狀態
+- `:VideoPreviewShow`　回到原本的播放器，顯示目前進度
+- `:VideoPreviewToggle`　暫停或繼續播放，不改變目前的視窗
 - `:VideoPreviewStop`　關閉預覽並停止影音程序
 
 ```vim
@@ -89,6 +92,26 @@ unzip video-preview.nvim.zip -d "$dest"
 建議直接傳入影片路徑，避免 Neovim 先把整部影片當成文字開啟
 
 每次只開啟一個預覽，開啟另一部影片會關閉上一個預覽
+
+## 邊播放邊編輯
+
+1. 用 `:VideoPreviewAudio ~/Movies/demo.mov` 播放有聲影片，或用 `:AudioPreview ~/Music/demo.m4a` 播放音樂
+2. 在播放器按 `Esc` 回到編輯區，也可以按 `Ctrl-w p` 切回上一個視窗，或用 `gt` 切換到其他分頁
+3. 在編輯區用 `:VideoPreviewToggle` 暫停或繼續，想看畫面時用 `:VideoPreviewShow` 回到播放器所在的分頁和視窗
+4. 在播放器按 `q` 或在任何視窗執行 `:VideoPreviewStop` 結束播放
+
+離開播放器時會隱藏浮窗和圖片，播放進度繼續前進，已暫停的內容則保持暫停。切回分頁時，如果焦點回到播放器，畫面也會自動還原
+
+隱藏時仍保留原本的浮窗。若用 `:close` 關閉播放器、用 `:only` 關掉包含播放器在內的其他視窗，或關閉播放器所在的分頁，播放也會停止
+
+影片隱藏後，FFmpeg 仍會解碼以維持進度，插件只保留最新一張已解碼的影格，不再傳送畫面到終端機。若只想聽影片聲音，可直接用 `:AudioPreview ~/Movies/demo.mov` 省下連續解碼影像的負擔
+
+若想在其他視窗使用快捷鍵，可自行加入以下設定
+
+```lua
+vim.keymap.set('n', '<leader>vs', '<Cmd>VideoPreviewShow<CR>', { desc = '回到播放器' })
+vim.keymap.set('n', '<leader>vt', '<Cmd>VideoPreviewToggle<CR>', { desc = '暫停或繼續播放' })
+```
 
 ## 純音訊播放介面
 
@@ -127,13 +150,14 @@ require('video-preview').setup({ audio = { cover = false } })
 - **h**　倒退 5 秒
 - **l**　快進 5 秒
 - **r**　從頭重新播放
+- **Esc**　隱藏播放器並回到編輯區
 - **q**　關閉預覽並停止影音程序
 
 暫停時按 h 或 l 會更新歌曲進度或影片影格，聲音保持暫停，按 Space 後從新位置繼續
 
 播放結束時保留歌曲資訊或影片最後一張畫面，按 Space 或 r 從頭播放
 
-離開預覽視窗會自動停止，調整終端機大小則會重新置中
+調整終端機大小後，播放器會在顯示時重新置中
 
 ### 音訊控制
 
@@ -238,6 +262,8 @@ video.open('~/Movies/demo.mp4', { audio_only = true }) -- 只播放音軌
 video.open('~/Movies/demo.mp4')                    -- 依設定播放
 video.open('~/Movies/demo.mp4', { audio = true })  -- 本次有聲
 video.open('~/Movies/demo.mp4', { audio = false }) -- 本次無聲
+video.hide()         -- 隱藏播放器並保留播放狀態
+video.show()         -- 回到原本的播放器
 video.toggle()       -- 暫停或繼續
 video.seek(-5)       -- 倒退 5 秒
 video.seek(5)        -- 快進 5 秒
@@ -255,6 +281,8 @@ video.stop()
 kind 會從 loading 切換到 audio 或 video，open 回傳 true 代表已接受請求，偵測與解碼結果會非同步更新
 
 title、artist、album 分別是標題、演出者與專輯，cover 表示封面目前是否顯示
+
+hidden 表示播放器是否已隱藏，隱藏期間仍可讀取 position、paused 和 ended，cover 此時為 false
 
 position 與 duration 以秒為單位，尚未取得影片長度時 duration 為 nil
 
@@ -354,5 +382,7 @@ nvim --clean -i NONE -l tests/music.lua "$HOME/Music/cover.m4a" "$HOME/Music/aud
 ```
 
 播放測試需要 FFmpeg 與 ffprobe，音訊測試另需 mpv
+
+測試包含讀取時隱藏、切換視窗與分頁、背景播放與暫停、還原影格及封面、停止後釋放子程序
 
 測試攔截終端機圖形資料，音訊測試使用真正的 mpv 搭配虛擬輸出 `--ao=null`，可驗證通訊和播放時間，不會從喇叭發聲

@@ -15,6 +15,13 @@ vim.api.nvim_create_user_command('AudioPreview', function(args)
   require('video-preview').open(args.fargs[1], { audio_only = true })
 end, { nargs = '?', complete = 'file', desc = '播放音訊檔或只聽影片音軌' })
 
-vim.api.nvim_create_user_command('VideoPreviewStop', function()
-  require('video-preview').stop()
-end, { desc = '關閉影片預覽' })
+local function control(name, action, desc)
+  vim.api.nvim_create_user_command('VideoPreview' .. name, function()
+    require('video-preview')[action]()
+  end, { desc = desc })
+end
+
+control('Hide', 'hide', '隱藏預覽並保留播放狀態')
+control('Show', 'show', '回到目前的播放器')
+control('Toggle', 'toggle', '暫停或繼續播放')
+control('Stop', 'stop', '關閉預覽並停止播放')

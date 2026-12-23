@@ -21,12 +21,14 @@ local function geometry(s)
 end
 
 function M.layout(s)
+  if s.hidden then return end
   api.nvim_win_set_config(s.win, geometry(s))
   s.footer, s.layout = nil, nil
   M.status(s)
 end
 
 function M.status(s)
+  if s.hidden then return end
   if s.kind == 'audio' then return player.render(s) end
   local state = s.kind == 'loading' and '讀取中' or s.ended and '結束' or s.paused and '暫停' or '播放'
   local text = (' %s  %s / %s '):format(state, clock(s.pos), clock(s.duration))
@@ -36,9 +38,13 @@ function M.status(s)
   elseif s.audio_error then
     text = text .. ' 無聲 · ' .. s.audio_error .. ' '
   end
-  local keys = (' Space 暫停/繼續  h/l ±%g 秒  r 重播  q 關閉 '):format(s.cfg.seek)
-  if vim.fn.strdisplaywidth(text .. keys) <= api.nvim_win_get_width(s.win) then
-    text = text .. keys
+  local keys = (' Space 暫停/繼續  h/l ±%g 秒  r 重播  Esc 隱藏  q 關閉 '):format(s.cfg.seek)
+  local width = api.nvim_win_get_width(s.win)
+  for _, hint in ipairs({ keys, ' Esc 隱藏  q 關閉 ' }) do
+    if vim.fn.strdisplaywidth(text .. hint) <= width then
+      text = text .. hint
+      break
+    end
   end
   if s.footer ~= text then
     api.nvim_win_set_config(s.win, { footer = text, footer_pos = 'center' })
@@ -63,10 +69,47 @@ local function placement(s)
 end
 
 function M.show(s, frame)
+  -- Keep only the latest frame so a paused or finished video can be restored.
+  s.frame = frame
+  if s.hidden then return end
   local previous = s.id
   s.aspect = frame.width / frame.height
   s.id = vim.ui.img.set(frame.png, placement(s))
   if previous then vim.ui.img.del(previous) end
+end
+
+local function clear_image(s)
+  if s.id then pcall(vim.ui.img.del, s.id) end
+  s.id, s.art_box = nil, nil
+end
+
+local function hide(s)
+  if s.hidden then return end
+  s.hidden = true
+  -- Terminal images are positioned on the screen, independently of the float.
+  clear_image(s)
+  api.nvim_win_set_config(s.win, { hide = true })
+end
+
+local function restore(s)
+  if not s.hidden or api.nvim_get_current_win() ~= s.win then return end
+  s.hidden = false
+  api.nvim_win_set_config(s.win, { hide = false })
+  M.layout(s)
+  if s.frame then M.show(s, s.frame) end
+end
+
+function M.focus(s)
+  api.nvim_set_current_win(s.win)
+  restore(s) -- Also handle :noautocmd and an already focused hidden window.
+end
+
+function M.leave(s)
+  if api.nvim_get_current_win() == s.win then
+    vim.cmd('wincmd p')
+    if api.nvim_get_current_win() == s.win then vim.cmd('wincmd w') end
+  end
+  if api.nvim_get_current_win() ~= s.win then hide(s) end
 end
 
 function M.create(s, actions, close)
@@ -94,7 +137,17 @@ function M.create(s, actions, close)
       if s.kind == 'video' and s.id then vim.ui.img.set(s.id, placement(s)) end
     end,
   })
-  api.nvim_create_autocmd({ 'BufLeave', 'BufWipeout', 'WinLeave' }, {
+  api.nvim_create_autocmd('WinLeave', {
+    group = s.group,
+    buffer = s.buf,
+    callback = function()
+      if api.nvim_get_current_win() == s.win then hide(s) end
+    end,
+  })
+  api.nvim_create_autocmd('WinEnter', {
+    group = s.group, buffer = s.buf, callback = function() restore(s) end,
+  })
+  api.nvim_create_autocmd('BufWipeout', {
     group = s.group, buffer = s.buf, callback = function() close(true) end,
   })
   api.nvim_create_autocmd('WinClosed', {
@@ -108,7 +161,8 @@ end
 
 function M.destroy(s, deferred)
   if s.group then api.nvim_del_augroup_by_id(s.group) end
-  if s.id then pcall(vim.ui.img.del, s.id) end
+  clear_image(s)
+  s.frame, s.art = nil, nil
   local function cleanup()
     if s.win and api.nvim_win_is_valid(s.win) and api.nvim_win_get_buf(s.win) == s.buf then
       pcall(api.nvim_win_close, s.win, true)

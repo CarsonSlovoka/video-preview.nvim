@@ -91,6 +91,16 @@ function M.stop()
   close(current, false)
 end
 
+function M.hide()
+  if current then view.leave(current) end
+end
+
+function M.show()
+  if not current then return warn('目前沒有開啟的預覽') end
+  view.focus(current)
+  return true
+end
+
 -- mpv drives the audio-only timeline, even when the artwork is unavailable.
 local function song(s, at, paused)
   s.ended, s.paused = false, paused
@@ -171,7 +181,7 @@ local function play(s, at, paused, keep_audio)
   end, function(problem, frames)
     if current ~= s or serial ~= s.serial then return end
     s.cancel = nil
-    if problem or (frames == 0 and not s.id) then
+    if problem or (frames == 0 and not s.frame) then
       close(s)
       warn(problem or '無法取得影格，請確認檔案含有可解碼的視訊軌')
       return
@@ -211,7 +221,7 @@ function M.toggle()
     play(s, 0, false)
   elseif s.paused then
     play(s, s.pos, false)
-  elseif s.kind == 'audio' or (s.id and s.last == s.pos) then
+  elseif s.kind == 'audio' or (s.frame and s.last == s.pos) then
     cancel(s)
     if s.audio then s.audio:hold() end
     s.paused = true
@@ -270,6 +280,7 @@ function M.status()
     artist = s.tags.artist,
     album = s.tags.album,
     cover = s.kind == 'audio' and s.id ~= nil,
+    hidden = s.hidden,
     paused = s.paused,
     ended = s.ended,
     win = s.win,
@@ -376,6 +387,7 @@ function M.open(path, opts)
     serial = 0,
     kind = 'loading',
     tags = {},
+    hidden = false,
     paused = false,
     ended = false,
     sound = sound,
@@ -392,6 +404,7 @@ function M.open(path, opts)
       h = { function() M.seek(-s.cfg.seek) end, '倒退' },
       l = { function() M.seek(s.cfg.seek) end, '快進' },
       r = { M.restart, '從頭播放' },
+      ['<Esc>'] = { M.hide, '隱藏預覽並保留播放狀態' },
       q = { M.stop, '關閉影片預覽' },
       m = { M.mute, '切換靜音' },
       ['+'] = { function() M.volume(5) end, '音量增加 5%' },
