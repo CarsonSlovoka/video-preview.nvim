@@ -3,8 +3,7 @@
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
 
 ---
-
-在 Neovim 的浮動視窗中預覽本機影片或播放音樂，不需要另外開啟播放器視窗
+每部影片或音樂都有自己的 Neovim buffer。預設使用一般視窗，也可以選用浮窗，同時播放多個本機檔案
 
 `:VideoPreview` 會根據實際的影音串流選擇介面，影片預設無聲，純音訊檔則直接播放聲音
 
@@ -14,6 +13,14 @@
 
 ## 快速開始
 
+一邊寫程式一邊看影片，可用以下指令在旁邊開啟有聲影片，接著按 `Ctrl-w p` 回到編輯區
+
+```vim
+:vertical VideoPreviewAudio ~/Movies/demo.mov
+```
+
+以下是其他可單獨使用的開啟方式
+
 ```vim
 :VideoPreview ~/Music/旅行.m4a
 :VideoPreview ~/Music/只有聲音.mp4
@@ -22,7 +29,7 @@
 :VideoPreviewSilent ~/Movies/demo.mov
 ```
 
-前兩行自動辨識純音訊，第三行只聽影片的音軌，最後兩行分別開啟有聲及無聲影片
+上面五個指令的前兩行自動辨識純音訊，第三行只聽影片的音軌，最後兩行分別開啟有聲及無聲影片
 
 若只想播放音樂，不需要設定 audio.enabled
 
@@ -91,22 +98,66 @@ unzip video-preview.nvim.zip -d "$dest"
 
 建議直接傳入影片路徑，避免 Neovim 先把整部影片當成文字開啟
 
-每次只開啟一個預覽，開啟另一部影片會關閉上一個預覽
+## 管理多個播放器
 
-## 邊播放邊編輯
+每次執行開啟指令都會建立一個列在 `:ls` 的 `nofile` buffer。同一個檔案可以開兩次，各自控制進度、音量、靜音及暫停狀態。不同播放器的聲音可以同時輸出
 
-1. 用 `:VideoPreviewAudio ~/Movies/demo.mov` 播放有聲影片，或用 `:AudioPreview ~/Music/demo.m4a` 播放音樂
-2. 在播放器按 `Esc` 回到編輯區，也可以按 `Ctrl-w p` 切回上一個視窗，或用 `gt` 切換到其他分頁
-3. 在編輯區用 `:VideoPreviewToggle` 暫停或繼續，想看畫面時用 `:VideoPreviewShow` 回到播放器所在的分頁和視窗
-4. 在播放器按 `q` 或在任何視窗執行 `:VideoPreviewStop` 結束播放
+在一般視窗中開啟播放器時，預設沿用目前視窗。要保留編輯區，建議直接用 `:vertical VideoPreviewAudio ~/Movies/demo.mov`
 
-離開播放器時會隱藏浮窗和圖片，播放進度繼續前進，已暫停的內容則保持暫停。切回分頁時，如果焦點回到播放器，畫面也會自動還原
+| 操作 | 用途 |
+| --- | --- |
+| `:ls` 或 `:FzfLua buffers` | 從清單選擇播放器，後者需要自行安裝 fzf-lua |
+| `:bn`、`:bp`、`:b 3` | 在同一視窗切換 buffer，原本的播放器繼續存在 |
+| `:sb 3`、`:vert sb 3` | 在水平或垂直分割中顯示已開啟的 3 號 buffer |
+| `:horizontal VideoPreview ~/Movies/a.mp4` | 在新的水平分割中建立播放器 |
+| `:vertical VideoPreviewAudio ~/Movies/b.mov` | 在新的垂直分割中建立有聲播放器 |
+| `:tab AudioPreview ~/Music/c.m4a` | 在新分頁播放音樂 |
+| `:bd 3` | 停止並刪除 3 號播放器 |
+| `:VideoPreviewStopAll` | 停止全部播放器，不刪除一般文件 |
 
-隱藏時仍保留原本的浮窗。若用 `:close` 關閉播放器、用 `:only` 關掉包含播放器在內的其他視窗，或關閉播放器所在的分頁，播放也會停止
+播放器名稱例如 `video-preview://3/a.mp4` 和 `audio-preview://4/c.m4a`，編號由 Neovim 分配。這些名稱只用來識別 buffer，不會建立同名檔案。`:VideoPreview` 自動辨識到純音訊時仍保留原本的 `video-preview://` 名稱，可從 `status().kind` 判斷實際類型
 
-影片隱藏後，FFmpeg 仍會解碼以維持進度，插件只保留最新一張已解碼的影格，不再傳送畫面到終端機。若只想聽影片聲音，可直接用 `:AudioPreview ~/Movies/demo.mov` 省下連續解碼影像的負擔
+再次開啟檔案會建立新播放器。若要看原本的進度，請用 `:b 3` 或 `:VideoPreviewShow 3`。同一個 buffer 同時出現在兩個分割視窗時，共用一份播放狀態及解碼程序，音樂介面依較小的可用空間排版
 
-若想在其他視窗使用快捷鍵，可自行加入以下設定
+### 何時停止播放
+
+預設採用 `lifecycle = 'window'`。若希望關掉播放視窗後仍能繼續聽，請改用以下設定
+
+```lua
+require('video-preview').setup({
+  lifecycle = 'buffer',
+})
+```
+
+| 操作 | `window`（預設） | `buffer` |
+| --- | --- | --- |
+| 切換視窗、切換分頁、用 `:bn` 或 `:b` 換掉目前的 buffer | 保留 | 保留 |
+| 用 `:q` 關閉其中一個視窗，另有視窗顯示同一個播放器 | 保留 | 保留 |
+| 用 `:q`、`:close`、`:only`、`:tabclose` 關閉最後一個顯示該播放器的視窗 | 停止並移除 | 保留，可用 `:b` 叫回 |
+| 在播放器按 `Esc` 或執行 `:VideoPreviewHide` | 保留 | 保留 |
+| 在播放器按 `q`、使用 `:bd`、`:bwipeout`、`:bunload` 或 `:VideoPreviewStop` | 停止並移除 | 停止並移除 |
+| 離開 Neovim | 全部停止 | 全部停止 |
+
+**注意 `q` 和 `:q` 的差別。** 普通模式按 `q` 只停止該播放器。`:q` 保留 Neovim 的原生行為，關閉整個 Neovim 的最後一個一般視窗時會退出，所有播放也會結束。若只開了一個視窗，請用 `q` 停止播放或 `:bn` 繼續工作
+
+兩種模式都使用 `bufhidden=hide`。只有關閉視窗當下仍在該視窗顯示的播放器，才受 `window` 的關閉規則影響。若先用 `:bn` 換成程式碼，再關閉程式碼視窗，已經在背景的播放器會保留
+
+一般 buffer 在 `:bd` 後可能仍有名稱留在 `:ls!`。插件在播放器卸載、移出清單或被清除時就會釋放程序，也會清理殘留的播放器名稱
+
+### 從編輯區控制播放
+
+`:VideoPreviewHide`、`:VideoPreviewShow`、`:VideoPreviewToggle` 和 `:VideoPreviewStop` 都能指定 buffer 編號，按 Tab 可補全。省略編號時優先控制當前播放器，若在一般文件裡，則控制最近使用的播放器
+
+```vim
+:VideoPreviewToggle 3
+:VideoPreviewShow 4
+:VideoPreviewHide 4
+:VideoPreviewStop 3
+```
+
+`Esc` 或 Hide 會把該播放器從所有顯示它的視窗隱藏，保留播放狀態。普通視窗會切回其他文件，浮窗則會收起。Show 優先跳到已有的播放視窗，找不到時依原本的顯示方式重新開啟
+
+可自行加入全域快捷鍵
 
 ```lua
 vim.keymap.set('n', '<leader>vs', '<Cmd>VideoPreviewShow<CR>', { desc = '回到播放器' })
@@ -157,7 +208,7 @@ require('video-preview').setup({ audio = { cover = false } })
 
 播放結束時保留歌曲資訊或影片最後一張畫面，按 Space 或 r 從頭播放
 
-調整終端機大小後，播放器會在顯示時重新置中
+調整視窗或終端機大小時，插件會重新計算圖片位置
 
 ### 音訊控制
 
@@ -174,7 +225,7 @@ require('video-preview').setup({ audio = { cover = false } })
 
 若先聽到聲音才看到嘴唇動，按右方括號讓聲音延後
 
-視窗下緣會顯示音量或靜音狀態與偏移毫秒數，調整偏移會讓播放中的影片短暫重新定位
+影片上方的狀態列會顯示音量或靜音狀態與偏移毫秒數，調整偏移會讓播放中的影片短暫重新定位
 
 音量只影響本次預覽，不會修改系統音量，重新開啟影片時回到設定值
 
@@ -186,6 +237,9 @@ require('video-preview').setup({ audio = { cover = false } })
 
 ```lua
 require('video-preview').setup({
+  display = 'buffer',
+  lifecycle = 'window',
+  background = { video = 'audio', audio = 'continue' },
   ffmpeg = 'ffmpeg',
   ffprobe = 'ffprobe',
   fps = 15,
@@ -207,6 +261,38 @@ require('video-preview').setup({
 })
 ```
 
+### 顯示方式
+
+`display` 的預設值為 `'buffer'`。在一般視窗中直接使用目前的視窗。若目前視窗啟用了 `winfixbuf`、目前位於浮窗內，或需要保留無法隱藏的修改，則改用分割視窗
+
+也可設為 `'split'`、`'vsplit'`、`'tab'` 或 `'float'`。開啟指令前的 `:horizontal`、`:vertical` 和 `:tab` 可以單次覆蓋設定
+
+例如偏好浮窗，關閉浮窗後仍要保留播放
+
+```lua
+require('video-preview').setup({
+  display = 'float',
+  lifecycle = 'buffer',
+})
+```
+
+浮窗也使用列在 `:ls` 的 buffer。用 `:b` 仍可在一般視窗顯示同一個播放器。若要同時看多部影片，建議使用分割視窗，避免浮窗互相遮擋
+
+### 背景播放
+
+只要目前分頁有視窗顯示該播放器，就維持前景播放。即使游標在旁邊的程式碼裡，影片也會繼續更新。切到其他分頁或換成其他 buffer 後，若目前分頁已看不到該播放器，才套用背景設定。這裡的背景以 Neovim 視窗為準，不偵測作業系統的應用程式焦點
+
+| 設定 | 行為 |
+| --- | --- |
+| `background.video = 'audio'`（預設） | 停止該影片的 FFmpeg 解碼。有聲影片沿用 mpv 的時間，無聲影片以單調時鐘推進。切回時重新定位 FFmpeg，已暫停的影片仍維持暫停 |
+| `background.video = 'continue'` | 保留影像解碼，只在記憶體保留最新畫面，背景不傳送圖片到終端機 |
+| `background.audio = 'continue'`（預設） | 純音訊持續播放，顯示時再更新進度條及封面 |
+| `background.video = 'pause'` 或 `background.audio = 'pause'` | 進入背景時自動暫停，重新顯示時自動繼續。原本手動暫停的內容不會自動播放 |
+
+背景預設會節省影像解碼資源，切回影片時需要等 FFmpeg 定位，長關鍵影格間隔的影片可能稍慢。若 ffprobe 無法讀到片長，背景計時無法預先判定影片結尾，建議這類檔案使用 `background.video = 'continue'`
+
+每一個啟用聲音的播放器各有一個 mpv 程序，多個前景影片也會各自解碼。可用 `:VideoPreviewStopAll` 一次釋放全部資源
+
 ### 音訊選項
 
 - `enabled`　決定一般預覽影片時是否播放聲音，不影響純音訊檔，也可使用 `audio = true` 或 `audio = false` 作為簡寫
@@ -216,7 +302,7 @@ require('video-preview').setup({
 - `volume`　初始音量，範圍為 0 至 100 的整數
 - `muted`　以靜音開始有聲預覽，按 m 解除
 - `delay`　初始聲音偏移，範圍為負 5000 至正 5000 的整數毫秒，負值提前，正值延後
-- `fallback`　找不到 mpv、影片沒有音軌、音訊輸出失敗或 mpv 中途結束時，預設自動改用無聲預覽並在下緣顯示原因，設為 false 則關閉預覽並提示錯誤
+- `fallback`　找不到 mpv、影片沒有音軌、音訊輸出失敗或 mpv 中途結束時，預設自動改用無聲預覽並在狀態列顯示原因，設為 false 則關閉預覽並提示錯誤
 
 純音訊檔沒有可切換的影片畫面，因此 mpv 無法播放時會關閉預覽並顯示原因
 
@@ -257,28 +343,41 @@ end, { desc = '有聲預覽游標下的影片' })
 
 ```lua
 local video = require('video-preview')
-video.open('~/Music/demo.m4a')                     -- 自動辨識純音訊
-video.open('~/Movies/demo.mp4', { audio_only = true }) -- 只播放音軌
-video.open('~/Movies/demo.mp4')                    -- 依設定播放
-video.open('~/Movies/demo.mp4', { audio = true })  -- 本次有聲
-video.open('~/Movies/demo.mp4', { audio = false }) -- 本次無聲
-video.hide()         -- 隱藏播放器並保留播放狀態
-video.show()         -- 回到原本的播放器
-video.toggle()       -- 暫停或繼續
-video.seek(-5)       -- 倒退 5 秒
-video.seek(5)        -- 快進 5 秒
-video.restart()      -- 從頭播放
-video.mute()         -- 切換靜音
-video.volume(5)      -- 音量增加 5 個百分點
-video.offset(-50)    -- 聲音提前 50 毫秒
-video.offset()       -- 偏移歸零
-vim.print(video.status())
-video.stop()
+local ok, movie = video.open('~/Movies/demo.mp4', { audio = true, display = 'vsplit' })
+if not ok then return end
+local accepted, music = video.open('~/Music/demo.m4a', { audio_only = true })
+if not accepted then return end
+
+vim.print(video.list())           -- 每個播放器的狀態，按 buffer 編號排序
+vim.print(video.status(movie))    -- 查詢影片
+video.toggle(music)               -- 暫停或繼續音樂
+video.seek(5, movie)              -- 影片快進 5 秒
+video.seek(-5, movie)             -- 影片倒退 5 秒
+video.restart(movie)              -- 影片從頭播放
+video.hide(movie)                 -- 隱藏影片
+video.show(movie)                 -- 回到影片
+video.stop(music)                 -- 只停止音樂
+-- video.stop_all()               -- 停止所有播放器
 ```
 
-`status()` 在沒有預覽時回傳 nil，播放時可取得 path、position、duration、paused、ended、win、buf 及 audio
+`open(path, opts)` 接受請求後回傳 `true, bufnr`，找不到檔案等立即錯誤回傳 `false`。媒體偵測與解碼為非同步，`kind` 會從 `loading` 轉成 `audio` 或 `video`。每一次 open 都會建立新播放器，setup 只影響之後新開的播放器
 
-kind 會從 loading 切換到 audio 或 video，open 回傳 true 代表已接受請求，偵測與解碼結果會非同步更新
+`open` 可指定 `audio = true`、`audio = false`、`audio_only = true`，也可用 `display` 覆蓋單次顯示方式。音量及偏移控制請在 mpv 載入後呼叫
+
+```lua
+local video = require('video-preview')
+local s = video.status()
+if s and s.audio.ready then
+  video.mute(s.buf)         -- 切換靜音
+  video.volume(5, s.buf)    -- 提高 5 個百分點
+  video.offset(-50, s.buf)  -- 影片聲音提前 50 毫秒
+  video.offset(nil, s.buf)  -- 偏移歸零
+end
+```
+
+控制函式的最後一個參數可指定 buffer 編號，省略時使用目前或最近使用的播放器。指定 `0` 時只選目前的 buffer。查無指定播放器時 `status(bufnr)` 回傳 nil
+
+狀態包含 `path`、`buf`、`display`、`lifecycle`、`kind`、`paused`、`ended` 及 `audio`。`wins` 列出目前分頁顯示該 buffer 的視窗，`win` 是其中一個視窗，隱藏時為 nil。`decoding` 表示影片影像解碼工作是否仍在執行。切換視窗後，顯示狀態會在下一輪事件迴圈更新
 
 title、artist、album 分別是標題、演出者與專輯，cover 表示封面目前是否顯示
 
@@ -306,7 +405,7 @@ FFmpeg 直接讀取原始影片，透過 image2pipe 把連續的 PNG 資料送�
 
 Lua 依照 PNG 區塊長度組合完整影格，再把二進位字串交給 vim.ui.img.set 顯示
 
-每次只排程一張待顯示影格，等待期間暫停讀取管線，讓 FFmpeg 在管線滿時等待
+每個影片播放器一次只排程一張待顯示影格，等待期間暫停讀取管線，讓 FFmpeg 在管線滿時等待
 
 新影格顯示後呼叫 vim.ui.img.del 移除前一張，關閉時只清除這個預覽所持有的圖片
 
@@ -314,7 +413,7 @@ Lua 依照 PNG 區塊長度組合完整影格，再把二進位字串交給 vim.
 
 Neovim 透過 vim.uv.socketpair 建立匿名雙向通道，將其中一端交給 mpv 的檔案描述符 3 傳送 JSON 控制訊息，無需在磁碟建立 socket 節點
 
-等第一張影格和 mpv 都完成定位後開始播放，以音訊時間 audio-pts 校正畫面，兩次回報之間用單調時鐘估算進度
+前景播放時等第一張影格和 mpv 都完成定位後開始播放，以音訊時間 audio-pts 校正畫面，兩次回報之間用單調時鐘估算進度
 
 畫面超前時等待，落後時略過過期影格，若落後超過一秒則嘗試將 FFmpeg 重新定位到聲音進度
 
@@ -336,7 +435,7 @@ mpv 停用使用者設定、自動載入腳本、磁碟快取、播放歷史與�
 
 ### 有畫面但沒有聲音
 
-先用 `:VideoPreviewAudio` 開啟含有音軌的影片，確認下緣沒有顯示靜音或無聲原因
+先用 `:VideoPreviewAudio` 開啟含有音軌的影片，確認狀態列沒有顯示靜音或無聲原因
 
 在 Neovim 檢查執行檔路徑和目前預覽狀態
 
@@ -379,10 +478,11 @@ nvim --clean -i NONE -l tests/run.lua
 nvim --clean -i NONE -l tests/run.lua "$HOME/Movies/demo.mov"
 nvim --clean -i NONE -l tests/audio.lua "$HOME/Movies/demo.mov" "$HOME/Movies/silent.mp4"
 nvim --clean -i NONE -l tests/music.lua "$HOME/Music/cover.m4a" "$HOME/Music/audio-only.mp4"
+nvim --clean -i NONE -l tests/buffers.lua "$HOME/Movies/demo.mov" "$HOME/Music/audio-only.mp4"
 ```
 
 播放測試需要 FFmpeg 與 ffprobe，音訊測試另需 mpv
 
-測試包含讀取時隱藏、切換視窗與分頁、背景播放與暫停、還原影格及封面、停止後釋放子程序
+測試包含多播放器並行、相同檔案重複開啟、同一 buffer 多視窗、兩種生命週期、浮窗、讀取時隱藏、切換視窗與分頁、背景播放與暫停、還原影格及封面、停止後釋放子程序
 
 測試攔截終端機圖形資料，音訊測試使用真正的 mpv 搭配虛擬輸出 `--ao=null`，可驗證通訊和播放時間，不會從喇叭發聲

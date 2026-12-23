@@ -3,8 +3,32 @@ local media = require('video-preview.media')
 local Audio = require('video-preview.audio')
 local view = require('video-preview.view')
 local M = {}
-local current
+local api, uv = vim.api, vim.uv
+local players, sequence = {}, 0
+local modes = { buffer = true, split = true, vsplit = true, tab = true, float = true }
+local refresh
+
+local function resolve(buf)
+  if buf == 0 then buf = api.nvim_get_current_buf() end
+  if buf ~= nil then return players[buf] end
+  local here = players[api.nvim_get_current_buf()]
+  if here then return here end
+  local recent
+  for _, s in pairs(players) do
+    if not recent or recent.order < s.order then recent = s end
+  end
+  return recent
+end
+
+local function touch(s)
+  sequence = sequence + 1
+  s.order = sequence
+end
+
 local defaults = {
+  display = 'buffer',
+  lifecycle = 'window',
+  background = { video = 'audio', audio = 'continue' },
   ffmpeg = 'ffmpeg',
   ffprobe = 'ffprobe',
   fps = 15,
@@ -38,6 +62,13 @@ function M.setup(opts)
     assert(defaults.audio[k] ~= nil, 'video-preview 未知音訊設定 ' .. tostring(k))
   end
   local cfg = vim.tbl_deep_extend('force', defaults, opts)
+  assert(modes[cfg.display], 'display 須為 buffer、split、vsplit、tab 或 float')
+  assert(cfg.lifecycle == 'window' or cfg.lifecycle == 'buffer', 'lifecycle 須為 window 或 buffer')
+  vim.validate('background', cfg.background, 'table')
+  for k, v in pairs(cfg.background) do
+    assert(k == 'audio' or k == 'video', '未知背景設定 ' .. tostring(k))
+    assert(v == 'pause' or v == 'continue' or (k == 'video' and v == 'audio'), '不支援的背景模式')
+  end
   local a = cfg.audio
   assert(a.backend == 'mpv', '目前只支援 mpv')
   for _, key in ipairs({ 'enabled', 'muted', 'fallback', 'cover' }) do
@@ -77,8 +108,8 @@ local function cancel(s)
 end
 
 local function close(s, deferred)
-  if not s or current ~= s then return end
-  current = nil
+  if not s or s.closed then return end
+  s.closed, players[s.buf] = true, nil
   cancel(s)
   if s.audio then s.audio:close() end
   if s.probe then s.probe:close() end
@@ -87,17 +118,27 @@ local function close(s, deferred)
   view.destroy(s, deferred)
 end
 
-function M.stop()
-  close(current, false)
+function M.stop(buf)
+  close(resolve(buf), false)
 end
 
-function M.hide()
-  if current then view.leave(current) end
+function M.stop_all()
+  for _, s in ipairs(vim.tbl_values(players)) do close(s, false) end
 end
 
-function M.show()
-  if not current then return warn('目前沒有開啟的預覽') end
-  view.focus(current)
+function M.hide(buf)
+  local s = resolve(buf)
+  if s then
+    view.hide(s, players)
+    refresh()
+  end
+end
+
+function M.show(buf)
+  local s = resolve(buf)
+  if not s then return warn('找不到指定的播放器') end
+  view.focus(s)
+  refresh()
   return true
 end
 
@@ -114,8 +155,27 @@ local function song(s, at, paused)
   view.status(s)
 end
 
+-- With no displayed video, mpv remains the master clock. Silent playback
+-- advances from a monotonic anchor, independent of main-loop tick jitter.
+local function advance(s)
+  if not s.idle or s.paused then return end
+  local at
+  if s.audio then
+    at = s.audio:clock()
+  else
+    at = s.anchor_pos + (uv.hrtime() - s.anchor_time) / 1e9
+  end
+  if not at then return end
+  s.pos = math.max(0, at)
+  if s.duration and s.pos >= s.duration then
+    s.pos, s.paused, s.ended = s.duration, true, true
+    if s.audio then s.audio:hold() end
+  end
+end
+
 local function track_progress(s)
   -- Coalesce updates if the editor is busy. All UI work runs on the main loop.
+  if s.tick then return end
   s.tick = assert(vim.uv.new_timer())
   local queued = false
   s.tick:start(0, 100, function()
@@ -123,7 +183,12 @@ local function track_progress(s)
     queued = true
     vim.schedule(function()
       queued = false
-      if current ~= s or not s.audio or s.audio.closed then return end
+      if s.closed then return end
+      if s.kind == 'video' then
+        if s.idle and not s.paused then advance(s) end
+        return
+      end
+      if not s.audio or s.audio.closed then return end
       local a = s.audio
       s.duration = s.duration or a.duration
       if not s.paused and a.ready then
@@ -142,7 +207,15 @@ local function track_progress(s)
   end)
 end
 
-local function play(s, at, paused, keep_audio)
+local function idle(s)
+  s.idle = true
+  s.anchor_pos, s.anchor_time = s.pos, uv.hrtime()
+  if not s.paused then s.frame = nil end
+  track_progress(s)
+  advance(s)
+end
+
+local function play(s, at, paused, keep_audio, final)
   if s.kind == 'loading' then
     s.pos, s.paused = math.max(0, at), paused
     return
@@ -152,7 +225,8 @@ local function play(s, at, paused, keep_audio)
   local serial = s.serial
   local limit = s.duration and math.max(0, s.duration - 1 / s.cfg.fps) or math.huge
   local target = math.max(0, math.min(at, limit))
-  s.paused, s.ended, s.pos = paused, false, target
+  s.paused, s.ended, s.pos = paused, final or false, final and s.duration or target
+  s.idle = false
   local clock
   if s.audio then
     if paused then
@@ -172,14 +246,18 @@ local function play(s, at, paused, keep_audio)
       end
     end
   end
+  if s.hidden and s.cfg.background.video == 'audio' then
+    if target ~= s.last then s.frame = nil end
+    return idle(s)
+  end
   view.status(s)
   s.cancel = decoder.start(s.path, s.cfg, target, paused, function(frame, timestamp)
-    if current ~= s or serial ~= s.serial then return end
+    if s.closed or serial ~= s.serial then return end
     view.show(s, frame)
-    s.pos, s.last = timestamp, timestamp
+    s.pos, s.last = final and s.duration or timestamp, timestamp
     view.status(s)
   end, function(problem, frames)
-    if current ~= s or serial ~= s.serial then return end
+    if s.closed or serial ~= s.serial then return end
     s.cancel = nil
     if problem or (frames == 0 and not s.frame) then
       close(s)
@@ -198,8 +276,36 @@ local function play(s, at, paused, keep_audio)
   end, clock)
 end
 
+local function transition(s)
+  if s.kind == 'loading' then return end
+  local policy = s.cfg.background[s.kind]
+  if s.hidden then
+    if policy == 'pause' and not s.paused then
+      s.auto_paused, s.paused = true, true
+      cancel(s)
+      if s.audio then s.audio:hold() end
+    elseif policy == 'audio' then
+      cancel(s)
+      idle(s)
+    end
+  elseif s.auto_paused then
+    s.auto_paused = false
+    play(s, s.pos, false)
+  elseif s.idle then
+    advance(s)
+    s.idle = false
+    if s.tick then
+      s.tick:close()
+      s.tick = nil
+    end
+    if not (s.paused and s.frame and (s.last == s.pos or s.ended)) then
+      play(s, s.pos, s.paused, true, s.ended)
+    end
+  end
+end
+
 local function audio_error(s, reason)
-  if current ~= s then return false end
+  if s.closed then return false end
   if s.audio then s.audio:close() end
   s.audio, s.audio_error = nil, reason
   if s.kind == 'audio' or not s.cfg.audio.fallback then
@@ -214,14 +320,16 @@ local function audio_error(s, reason)
   return true
 end
 
-function M.toggle()
-  local s = current
+function M.toggle(buf)
+  local s = resolve(buf)
   if not s then return end
+  s.auto_paused = false
+  advance(s)
   if s.ended then
     play(s, 0, false)
   elseif s.paused then
     play(s, s.pos, false)
-  elseif s.kind == 'audio' or (s.frame and s.last == s.pos) then
+  elseif s.kind == 'audio' or s.idle or (s.frame and s.last == s.pos) then
     cancel(s)
     if s.audio then s.audio:hold() end
     s.paused = true
@@ -231,26 +339,32 @@ function M.toggle()
   end
 end
 
-function M.seek(delta)
-  if not current then return end
+function M.seek(delta, buf)
+  local s = resolve(buf)
+  if not s then return end
+  advance(s)
   assert(type(delta) == 'number' and math.abs(delta) < math.huge, '請指定秒數')
-  play(current, current.pos + delta, current.paused)
+  play(s, s.pos + delta, s.paused)
 end
 
-function M.restart()
-  if current then play(current, 0, false) end
+function M.restart(buf)
+  local s = resolve(buf)
+  if s then
+    s.auto_paused = false
+    play(s, 0, false)
+  end
 end
 
-function M.mute()
-  local s = current
+function M.mute(buf)
+  local s = resolve(buf)
   if not s or not s.audio then return end
   s.muted = not s.muted
   s.audio:set('mute', s.muted)
   view.status(s)
 end
 
-function M.volume(delta)
-  local s = current
+function M.volume(delta, buf)
+  local s = resolve(buf)
   if not s or not s.audio then return end
   assert(type(delta) == 'number' and delta % 1 == 0, '音量增減須為整數')
   s.volume = math.max(0, math.min(100, s.volume + delta))
@@ -260,18 +374,29 @@ end
 
 -- Positive values delay the sound. mpv is audio-only, so adjust the seek
 -- target and presentation clock together instead of using mpv's video sync.
-function M.offset(delta)
-  local s = current
+function M.offset(delta, buf)
+  local s = resolve(buf)
   if not s or s.kind ~= 'video' or not s.audio then return end
   assert(delta == nil or (type(delta) == 'number' and delta % 1 == 0), '請指定整數毫秒')
   s.delay = delta and math.max(-5000, math.min(5000, s.delay + delta)) or 0
   if not s.paused then play(s, s.pos, false) else view.status(s) end
 end
 
-function M.status()
-  local s = current
+function M.status(buf)
+  local s = resolve(buf)
   if not s then return nil end
+  advance(s)
+  local wins, cover = {}, false
+  for win, v in pairs(s.views) do
+    wins[#wins + 1] = win
+    if s.kind == 'audio' and v.id then cover = true end
+  end
+  table.sort(wins)
   return {
+    wins = wins,
+    decoding = s.cancel ~= nil,
+    display = s.display,
+    lifecycle = s.cfg.lifecycle,
     path = s.path,
     position = s.pos,
     duration = s.duration,
@@ -279,7 +404,7 @@ function M.status()
     title = s.tags.title or s.name,
     artist = s.tags.artist,
     album = s.tags.album,
-    cover = s.kind == 'audio' and s.id ~= nil,
+    cover = cover,
     hidden = s.hidden,
     paused = s.paused,
     ended = s.ended,
@@ -297,6 +422,13 @@ function M.status()
   }
 end
 
+function M.list()
+  local ids, items = vim.tbl_keys(players), {}
+  table.sort(ids)
+  for _, buf in ipairs(ids) do items[#items + 1] = M.status(buf) end
+  return items
+end
+
 local function graphics(s)
   if not vim.ui.img or not vim.ui.img.set or not vim.ui.img.del then return false end
   if not s.cfg.check_terminal or type(vim.ui.img._supported) ~= 'function' then return true end
@@ -306,9 +438,9 @@ end
 
 local function load_cover(s, index)
   if not index or not s.cfg.audio.cover or vim.fn.executable(s.cfg.ffmpeg) ~= 1 then return end
-  if not graphics(s) or current ~= s then return end
+  if not graphics(s) or s.closed then return end
   s.cover_job = media.cover(s.path, s.cfg, index, function(frame)
-    if current ~= s then return end
+    if s.closed then return end
     s.cover_job = nil
     if not frame then return end
     s.art = frame
@@ -331,7 +463,7 @@ local function begin(s, info)
   if not solo then
     if vim.fn.executable(s.cfg.ffmpeg) ~= 1 then return fail('找不到 ' .. s.cfg.ffmpeg) end
     local supported = graphics(s)
-    if current ~= s then return false end
+    if s.closed then return false end
     if not supported then return fail('影片需要支援 Kitty 圖形協定的終端機') end
   end
   s.kind = solo and 'audio' or 'video'
@@ -341,6 +473,9 @@ local function begin(s, info)
     s.duration = info.video_duration or info.duration
   end
   if solo then s.delay = 0 end
+  if s.hidden and s.cfg.background[s.kind] == 'pause' and not s.paused then
+    s.auto_paused, s.paused = true, true
+  end
   view.layout(s)
   if solo or s.sound then
     if not solo and info.video and not info.audio then
@@ -360,6 +495,104 @@ local function begin(s, info)
   return true
 end
 
+-- Batch layout events until Neovim has finished changing windows. WinClosed
+-- itself still runs while its window is valid, so check its buffer immediately.
+local queued, resizing = false, false
+refresh = function()
+  -- Kitty placements use screen coordinates. Suppress an image under a
+  -- foreground float (for example a buffer picker) until it closes.
+  local visible, floats, windows = {}, {}, api.nvim_tabpage_list_wins(0)
+  for _, win in ipairs(windows) do
+    local cfg = api.nvim_win_get_config(win)
+    if cfg.relative ~= '' and not cfg.hide then
+      local info = vim.fn.getwininfo(win)[1]
+      floats[#floats + 1] = { win = win, z = cfg.zindex or 50, info = info }
+    end
+  end
+  local function covered(win)
+    if #floats == 0 then return false end
+    local w, z = vim.fn.getwininfo(win)[1], api.nvim_win_get_config(win).zindex or 0
+    for _, f in ipairs(floats) do
+      local t = f.info
+      if (f.z > z or (f.z == z and f.win > win))
+          and w.winrow < t.winrow + t.height and t.winrow < w.winrow + w.height
+          and w.wincol < t.wincol + t.width and t.wincol < w.wincol + w.width then
+        return true
+      end
+    end
+    return false
+  end
+  for _, win in ipairs(windows) do
+    local buf = api.nvim_win_get_buf(win)
+    if players[buf] and not api.nvim_win_get_config(win).hide then
+      visible[buf] = visible[buf] or {}
+      visible[buf][win] = covered(win)
+    end
+  end
+  for _, s in ipairs(vim.tbl_values(players)) do
+    if not s.creating and not s.closed then
+      view.sync(s, visible[s.buf] or {}, transition, resizing)
+    end
+  end
+  resizing = false
+end
+
+local function schedule_refresh()
+  if queued or not next(players) then return end
+  queued = true
+  vim.schedule(function()
+    queued = false
+    if next(players) then refresh() end
+  end)
+end
+
+local group = api.nvim_create_augroup('VideoPreviewBuffers', { clear = true })
+api.nvim_create_autocmd({ 'BufEnter', 'WinEnter', 'BufWinEnter', 'BufWinLeave',
+  'WinResized', 'WinScrolled', 'TabEnter', 'TabClosed', 'WinNew', 'VimResized' }, {
+  group = group,
+  callback = function(e)
+    if not next(players) then return end
+    if e.event == 'VimResized' then resizing = true end
+    if e.event == 'WinEnter' or e.event == 'BufEnter' then
+      local s = resolve(0)
+      if s then touch(s) end
+    end
+    schedule_refresh()
+  end,
+})
+api.nvim_create_autocmd('WinClosed', {
+  group = group,
+  callback = function(e)
+    local win = tonumber(e.match)
+    if not api.nvim_win_is_valid(win) then return end
+    local s = players[api.nvim_win_get_buf(win)]
+    if s and not s.hiding and s.cfg.lifecycle == 'window' then
+      local last = true
+      for _, other in ipairs(vim.fn.win_findbuf(s.buf)) do
+        if other ~= win then
+          last = false
+          break
+        end
+      end
+      if last then close(s, true) end
+    end
+    schedule_refresh()
+  end,
+})
+api.nvim_create_autocmd({ 'BufUnload', 'BufDelete', 'BufWipeout' }, {
+  group = group,
+  callback = function(e)
+    local s = players[e.buf]
+    if s and not s.creating then close(s, true) end
+  end,
+})
+api.nvim_create_autocmd('VimLeavePre', {
+  group = group,
+  callback = function()
+    for _, s in ipairs(vim.tbl_values(players)) do close(s, true) end
+  end,
+})
+
 function M.open(path, opts)
   opts = opts or {}
   local sound = opts.audio
@@ -371,15 +604,24 @@ function M.open(path, opts)
       and vim.fn.executable(config.audio.mpv) ~= 1 then
     return warn('找不到 mpv')
   end
-  if not path or path == '' then path = vim.api.nvim_buf_get_name(0) end
+  if not path or path == '' then
+    local here = resolve(0)
+    path = here and here.path or api.nvim_buf_get_name(0)
+  end
   if path == '' then return warn('請指定本機影片路徑') end
   path = vim.fs.abspath(path)
   local stat = vim.uv.fs_stat(path)
   if not stat or stat.type ~= 'file' or vim.fn.filereadable(path) ~= 1 then
     return warn('找不到可讀取的本機檔案 ' .. path)
   end
-  M.stop()
+  local display = opts.display or config.display
+  assert(modes[display], '不支援的顯示方式')
+  local buf = api.nvim_create_buf(true, true)
   local s = {
+    buf = buf,
+    display = display,
+    views = {},
+    creating = true,
     path = path,
     name = vim.fs.basename(path):gsub('%c', ' '),
     pos = 0,
@@ -397,7 +639,8 @@ function M.open(path, opts)
     volume = config.audio.volume,
     delay = config.audio.delay,
   }
-  current = s
+  players[buf] = s
+  touch(s)
   local ok, result = pcall(function()
     view.create(s, {
       ['<Space>'] = { M.toggle, '暫停或繼續播放' },
@@ -412,9 +655,12 @@ function M.open(path, opts)
       ['['] = { function() M.offset(-50) end, '聲音提前 50 毫秒' },
       [']'] = { function() M.offset(50) end, '聲音延後 50 毫秒' },
       ['<Bslash>'] = { function() M.offset() end, '重設影音偏移' },
-    }, function(deferred) close(s, deferred) end)
+    })
+    s.creating = false
+    refresh()
+    if s.closed then return false end
     s.probe = media.probe(path, s.cfg, function(info)
-      if current ~= s then return end
+      if s.closed then return end
       s.probe = nil
       local started, reason = pcall(begin, s, info)
       if not started then
@@ -429,7 +675,7 @@ function M.open(path, opts)
     close(s)
     return warn(result)
   end
-  return result
+  return result, result and buf or nil
 end
 
 return M

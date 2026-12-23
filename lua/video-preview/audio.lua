@@ -71,8 +71,8 @@ function Audio:cue(pos, delay_ms, paused)
   self:locate()
 end
 
--- Called by the decoder only after a complete PNG is available. Wait for the
--- matching mpv seek, then release audio. A positive delay may require silence
+-- In the foreground the first PNG releases the clock. In the background the
+-- timer does so after the mpv seek. A positive delay may require silence
 -- at the start of the clip rather than a negative seek.
 function Audio:clock()
   if self.closed or not self.ready then return nil end

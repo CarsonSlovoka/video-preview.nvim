@@ -1,4 +1,4 @@
--- Audio-only floating view. Keep the artwork outside the rows used by text.
+-- Audio-only buffer. Keep the artwork outside the rows used by text.
 local api = vim.api
 local ns = api.nvim_create_namespace('video-preview-player')
 local width = vim.fn.strdisplaywidth
@@ -13,7 +13,7 @@ function M.clock(t)
   return ('%02d:%02d'):format(math.floor(t / 60), t % 60)
 end
 
-local function fit(text, max)
+function M.fit(text, max)
   if width(text) <= max then return text end
   local lo, hi = 0, vim.fn.strchars(text)
   while lo < hi do
@@ -25,51 +25,6 @@ local function fit(text, max)
     end
   end
   return max >= width('…') and vim.fn.strcharpart(text, 0, lo) .. '…' or ''
-end
-
-function M.layout(s, opts)
-  opts.width = math.min(72, opts.width)
-  opts.height = math.min(s.art and 25 or 10, opts.height)
-  opts.row = math.max(0, math.floor((vim.o.lines - vim.o.cmdheight - opts.height - 2) / 2))
-  opts.col = math.max(0, math.floor((vim.o.columns - opts.width - 2) / 2))
-  opts.title = ' 音樂播放 '
-  local help = (' Space 暫停/繼續  h/l ±%g 秒  r 重播  m 靜音  +/- 音量  Esc 隱藏  q 關閉 '):format(s.cfg.seek)
-  opts.footer = width(help) <= opts.width and help or ' Space 暫停/繼續  Esc 隱藏  q 關閉 '
-  opts.footer_pos = 'center'
-  return opts
-end
-
-local function remove_art(s)
-  if s.id then pcall(vim.ui.img.del, s.id) end
-  s.id, s.art_box = nil, nil
-end
-
-local function artwork(s, w, h)
-  if not s.art or h < 13 or w < 20 then
-    remove_art(s)
-    return 0
-  end
-  local ratio = s.art.width / s.art.height * s.cfg.cell_ratio
-  local rows = math.max(1, math.min(h - 10, math.floor((w - 4) / ratio)))
-  local cols = math.max(1, math.min(w - 4, math.floor(rows * ratio + 0.5)))
-  local pos = api.nvim_win_get_position(s.win)
-  local box = {
-    row = pos[1] + 3,
-    col = pos[2] + 2 + math.floor((w - cols) / 2),
-    width = cols,
-    height = rows,
-    zindex = 50,
-  }
-  if not vim.deep_equal(box, s.art_box) then
-    local ok, id = pcall(vim.ui.img.set, s.id or s.art.png, box)
-    if not ok then
-      remove_art(s)
-      s.art = nil
-      return 0
-    end
-    s.id, s.art_box = id, box
-  end
-  return rows
 end
 
 local function line(s, row, text, hl, split)
@@ -89,9 +44,7 @@ local function line(s, row, text, hl, split)
   if split then color(split, #text, 'Comment') end
 end
 
-function M.render(s)
-  local w, h = api.nvim_win_get_width(s.win), api.nvim_win_get_height(s.win)
-  local art = artwork(s, w, h)
+function M.render(s, w, h, art)
   local key = ('%d/%d/%d'):format(w, h, art)
   if s.layout ~= key then
     s.layout, s.lines, s.styles = key, {}, {}
@@ -101,11 +54,11 @@ function M.render(s)
     vim.bo[s.buf].modifiable = true
     api.nvim_buf_set_lines(s.buf, 0, -1, false, empty)
     vim.bo[s.buf].modifiable = false
-    api.nvim_win_set_cursor(s.win, { 1, 0 })
+    for win in pairs(s.views) do api.nvim_win_set_cursor(win, { 1, 0 }) end
   end
   local available = math.max(1, w - 6)
   local function center(row, text, group)
-    local short = fit(text, available)
+    local short = M.fit(text, available)
     line(s, row, (' '):rep(math.floor((w - width(short)) / 2)) .. short, group)
   end
   local top = art > 0 and art + 3 or math.max(1, math.floor((h - 7) / 2) + 1)
