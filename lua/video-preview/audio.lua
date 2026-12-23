@@ -64,9 +64,10 @@ function Audio:locate()
   self:send({ 'seek', offset, 'absolute+exact' }, self.generation * 2)
 end
 
-function Audio:cue(pos, delay_ms)
+function Audio:cue(pos, delay_ms, paused)
   self:hold()
   self.target, self.delay = pos, delay_ms / 1000
+  self.stay_paused, self.position, self.eof = paused, nil, false
   self:locate()
 end
 
@@ -106,7 +107,17 @@ function Audio:message(msg, received)
     elseif self.ack and self.target then
       self.ready, self.ack = true, false
       self.timer:stop()
+      -- Audio-only playback does not have a video frame to release the clock.
+      if self.solo and not self.stay_paused then self:clock() end
     end
+  elseif event == 'property-change' and msg.name == 'duration' then
+    if type(msg.data) == 'number' and msg.data > 0 then self.duration = msg.data end
+  elseif event == 'property-change' and msg.name == 'time-pos' then
+    if self.ready and type(msg.data) == 'number' then self.position = msg.data end
+  elseif event == 'property-change' and msg.name == 'eof-reached' then
+    self.eof = msg.data == true
+  elseif event == 'property-change' and msg.name == 'pause' then
+    self.device_paused = msg.data == true
   elseif event == 'property-change' and msg.name == 'audio-pts' then
     -- Between audio updates, interpolate with monotonic time. Keep advancing
     -- from the last sample if the audio track ends before the video.
@@ -120,6 +131,12 @@ function Audio:message(msg, received)
     self.timer:stop()
     self.loaded = true
     self:send({ 'observe_property', 1, 'audio-pts' })
+    if self.solo then
+      self:send({ 'observe_property', 2, 'time-pos' })
+      self:send({ 'observe_property', 3, 'duration' })
+      self:send({ 'observe_property', 4, 'eof-reached' })
+      self:send({ 'observe_property', 5, 'pause' })
+    end
     self:locate()
   elseif id == self.generation * 2 and self.target then
     if msg.error ~= 'success' then return self:fail('mpv 無法跳轉') end
@@ -148,7 +165,7 @@ function Audio:read(data)
   end
 end
 
-function Audio.open(path, cfg, failure)
+function Audio.open(path, cfg, failure, solo)
   if vim.fn.executable(cfg.mpv) ~= 1 then return nil, '找不到 mpv' end
   if not uv.socketpair or vim.fn.has('win32') == 1 then
     return nil, '系統不支援匿名 Unix socket'
@@ -175,6 +192,7 @@ function Audio.open(path, cfg, failure)
     generation = 0,
     pending = '',
     failure = failure,
+    solo = solo,
   }, Audio)
   if not self.pipe or not self.timer or not self.pipe:open(fds[1]) then
     uv.fs_close(fds[1])

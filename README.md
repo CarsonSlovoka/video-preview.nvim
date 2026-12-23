@@ -4,22 +4,29 @@
 
 ---
 
-在 Neovim 的浮動視窗中預覽本機影片，使用 FFmpeg 解碼影像和 `vim.ui.img` 顯示畫面，可選用 mpv 播放聲音
+在 Neovim 的浮動視窗中預覽本機影片或播放音樂，不需要另外開啟播放器視窗
 
-預設維持無聲預覽，不需要安裝 mpv 或呼叫 setup
+`:VideoPreview` 會根據實際的影音串流選擇介面，影片預設無聲，純音訊檔則直接播放聲音
 
-影片與音訊都透過記憶體處理，插件不建立暫存檔，也不修改原始影片
+影片維持 FFmpeg 解碼影像、vim.ui.img 顯示畫面、mpv 選擇性播放聲音的架構
+
+純音訊模式由 mpv 播放，支援音樂標籤、內嵌專輯封面、播放進度條與音量控制
 
 ## 快速開始
 
-想聽聲音時使用第一個指令，只看畫面時使用第二個指令
-
 ```vim
+:VideoPreview ~/Music/旅行.m4a
+:VideoPreview ~/Music/只有聲音.mp4
+:AudioPreview ~/Movies/演唱會.mov
 :VideoPreviewAudio ~/Movies/demo.mov
 :VideoPreviewSilent ~/Movies/demo.mov
 ```
 
-要讓原本的 `:VideoPreview` 預設有聲，在 Neovim 的 Lua 設定中加入這一行
+前兩行自動辨識純音訊，第三行只聽影片的音軌，最後兩行分別開啟有聲及無聲影片
+
+若只想播放音樂，不需要設定 audio.enabled
+
+要讓 `:VideoPreview` 開啟有畫面的影片時也預設有聲，請在 Neovim 的 Lua 設定中加入這一行
 
 ```lua
 require('video-preview').setup({ audio = { enabled = true } })
@@ -29,11 +36,12 @@ require('video-preview').setup({ audio = { enabled = true } })
 
 ## 使用環境
 
-- Neovim 0.13 以上，需要內建的 vim.ui.img
-- 支援 Kitty Graphics Protocol 的終端機，例如 Ghostty 或 kitty
-- FFmpeg，需要能解碼原始影片並輸出 PNG
-- 建議安裝 ffprobe 以取得影片長度及限制快進位置
-- 有聲模式適用於 macOS 與 Linux，建議使用 mpv 0.40 以上及支援 vim.uv.socketpair 的 Neovim
+- Neovim 0.13 以上，建議使用支援 vim.uv.socketpair 的 macOS 或 Linux 環境
+- mpv 0.40 以上用於播放音樂和影片音軌，無聲預覽影片可省略 mpv
+- ffprobe 用於辨識影音串流、讀取標籤、取得長度和定位封面
+- FFmpeg 用於影片解碼與內嵌封面轉換
+- 顯示影片或封面需要 vim.ui.img 以及支援 Kitty Graphics Protocol 的終端機，例如 Ghostty 或 kitty
+- 文字音樂播放器不需要終端機支援圖片，沒有 FFmpeg 或 ffprobe 時可用 `:AudioPreview` 搭配 mpv 播放
 
 在 macOS 上可以使用 Homebrew 安裝 FFmpeg 和 mpv，若只需要無聲預覽可省略 mpv
 
@@ -63,9 +71,10 @@ unzip video-preview.nvim.zip -d "$dest"
 
 ## 播放指令
 
-- `:VideoPreview`　依照 audio.enabled 設定播放，預設只顯示影像
+- `:VideoPreview`　自動判斷媒體類型，純音訊直接播放，影片依照 audio.enabled 設定
+- `:AudioPreview`　指定音樂播放器，即使檔案包含影片也只播放聲音
 - `:VideoPreviewAudio`　單次開啟聲音，不改變預設值
-- `:VideoPreviewSilent`　單次強制無聲，不啟動 mpv
+- `:VideoPreviewSilent`　單次強制無聲，不啟動 mpv，遇到純音訊檔會提示改用 AudioPreview
 - `:VideoPreviewStop`　關閉預覽並停止影音程序
 
 ```vim
@@ -81,6 +90,33 @@ unzip video-preview.nvim.zip -d "$dest"
 
 每次只開啟一個預覽，開啟另一部影片會關閉上一個預覽
 
+## 純音訊播放介面
+
+有無視訊軌取決於檔案內容，副檔名相同的兩個 MP4 可以分別進入影片和音樂介面
+
+一般 M4A、MP3、FLAC、WAV、Ogg 和僅有音軌的 MP4 都可播放，實際格式支援取決於安裝的解碼器
+
+播放器會顯示以下資訊
+
+- 歌曲名稱、演出者及專輯名稱，缺少標題時改用檔名
+- 缺少演出者與專輯資訊時顯示音訊編碼、取樣率與聲道資訊
+- 內嵌專輯封面，若有多張圖片則優先採用標示為正面的封面
+- 播放進度條、已播放時間、總長度、百分比、音量及播放狀態
+
+進度跟隨 mpv 回報的播放位置，約每 100 毫秒更新一次，暫停時停止推進
+
+若無法取得總長度，仍會顯示已播放時間，待取得長度後再顯示百分比
+
+讀不到封面、終端機不支援圖片或視窗太小時，會保留文字介面並繼續播放
+
+只讀取內嵌圖片，不搜尋相鄰目錄，也不連網下載封面
+
+若想停用封面並保留進度條與曲目資訊
+
+```lua
+require('video-preview').setup({ audio = { cover = false } })
+```
+
 ## 快捷鍵
 
 以下按鍵只在預覽視窗的普通模式生效
@@ -93,9 +129,9 @@ unzip video-preview.nvim.zip -d "$dest"
 - **r**　從頭重新播放
 - **q**　關閉預覽並停止影音程序
 
-暫停時按 h 或 l 只擷取目標位置的一張影格，聲音保持暫停，按 Space 後從新位置繼續
+暫停時按 h 或 l 會更新歌曲進度或影片影格，聲音保持暫停，按 Space 後從新位置繼續
 
-播放結束時保留最後一張畫面，按 Space 或 r 從頭播放
+播放結束時保留歌曲資訊或影片最後一張畫面，按 Space 或 r 從頭播放
 
 離開預覽視窗會自動停止，調整終端機大小則會重新置中
 
@@ -107,6 +143,8 @@ unzip video-preview.nvim.zip -d "$dest"
 - `[`　讓聲音提前 50 毫秒
 - `]`　讓聲音延後 50 毫秒
 - `\`　將影音偏移歸零
+
+純音訊模式支援播放控制及 m、+、-，三個影音偏移鍵只在有聲影片模式生效
 
 若先看到嘴唇動才聽到聲音，按左方括號讓聲音提前
 
@@ -140,13 +178,15 @@ require('video-preview').setup({
     muted = false,
     delay = 0,
     fallback = true,
+    cover = true,
   },
 })
 ```
 
 ### 音訊選項
 
-- `enabled`　決定一般預覽指令是否播放聲音，也可使用 `audio = true` 或 `audio = false` 作為簡寫
+- `enabled`　決定一般預覽影片時是否播放聲音，不影響純音訊檔，也可使用 `audio = true` 或 `audio = false` 作為簡寫
+- `cover`　純音訊介面是否顯示內嵌專輯封面，預設開啟
 - `backend`　目前支援 mpv
 - `mpv`　執行檔名稱或完整路徑，例如 /opt/homebrew/bin/mpv
 - `volume`　初始音量，範圍為 0 至 100 的整數
@@ -154,10 +194,12 @@ require('video-preview').setup({
 - `delay`　初始聲音偏移，範圍為負 5000 至正 5000 的整數毫秒，負值提前，正值延後
 - `fallback`　找不到 mpv、影片沒有音軌、音訊輸出失敗或 mpv 中途結束時，預設自動改用無聲預覽並在下緣顯示原因，設為 false 則關閉預覽並提示錯誤
 
+純音訊檔沒有可切換的影片畫面，因此 mpv 無法播放時會關閉預覽並顯示原因
+
 ### 影像選項
 
 - `ffmpeg` 和 `ffprobe` 可填入執行檔的完整路徑，例如 /opt/homebrew/bin/ffmpeg
-- `ffprobe = false` 可停用長度偵測，此時無法預先限制快進位置
+- `ffprobe = false` 會停用自動辨識、曲目標籤、內嵌封面和影片長度偵測，這時請使用 `:AudioPreview` 播放純音訊，播放器仍會向 mpv 取得歌曲長度
 - `fps` 是每秒預覽影格數，可指定 1 至 60 的整數
 - `width` 和 `height` 是影格的像素上限，預設等比例縮放到 640 × 360 以內，各可指定 16 至 3840 的整數
 - `seek` 是每次快進或倒退的秒數，可指定 0.01 至 86400 秒
@@ -191,6 +233,8 @@ end, { desc = '有聲預覽游標下的影片' })
 
 ```lua
 local video = require('video-preview')
+video.open('~/Music/demo.m4a')                     -- 自動辨識純音訊
+video.open('~/Movies/demo.mp4', { audio_only = true }) -- 只播放音軌
 video.open('~/Movies/demo.mp4')                    -- 依設定播放
 video.open('~/Movies/demo.mp4', { audio = true })  -- 本次有聲
 video.open('~/Movies/demo.mp4', { audio = false }) -- 本次無聲
@@ -208,11 +252,27 @@ video.stop()
 
 `status()` 在沒有預覽時回傳 nil，播放時可取得 path、position、duration、paused、ended、win、buf 及 audio
 
+kind 會從 loading 切換到 audio 或 video，open 回傳 true 代表已接受請求，偵測與解碼結果會非同步更新
+
+title、artist、album 分別是標題、演出者與專輯，cover 表示封面目前是否顯示
+
 position 與 duration 以秒為單位，尚未取得影片長度時 duration 為 nil
 
 audio 包含 enabled、ready、muted、volume、delay、pts 及 error，pts 是 mpv 最近回報的音訊秒數，暫停或尚未取得樣本時可能為 nil
 
 ## 影音同步與記憶體
+
+### 音樂播放器
+
+ffprobe 讀取串流與標籤，辨識為 attached_pic 的封面不會被當成一般影片
+
+需要封面時 FFmpeg 只解碼一次指定圖片串流，將長邊限制為 512 像素，透過標準輸出傳回 PNG 位元組，由 vim.ui.img 顯示
+
+快進、倒退與重播會沿用同一張封面，關閉預覽時釋放圖片、計時器、通訊管線與子程序
+
+沒有封面時不會啟動 FFmpeg 影像解碼程序，進度條直接畫在停用交換檔和復原檔的 Neovim 緩衝區
+
+### 影片播放器
 
 FFmpeg 直接讀取原始影片，透過 image2pipe 把連續的 PNG 資料送到標準輸出
 
@@ -239,6 +299,12 @@ mpv 停用使用者設定、自動載入腳本、磁碟快取、播放歷史與�
 作業系統的虛擬記憶體、終端機內部圖片快取、音訊驅動及 Neovim 本身的日誌由各自的程式管理，插件無法保證整台電腦完全沒有磁碟寫入
 
 ## 疑難排解
+
+### 沒有封面或無法辨識純音訊
+
+檢查 ffprobe 及 FFmpeg 的執行檔路徑，確認 audio.cover 已開啟，並確認終端機可以顯示圖片
+
+若 ffprobe 停用、缺少或無法辨識串流，請直接執行 `:AudioPreview`，仍可用文字介面播放
 
 ### 有畫面但沒有聲音
 
@@ -271,14 +337,20 @@ vim.ui.img 仍是實驗性 API，升級 Neovim 後可用 `:help vim.ui.img` 查�
 
 ## 測試
 
-在插件根目錄執行，前兩個指令分別測試 PNG 解析與無聲播放，第三個指令測試有聲播放和自動切回無聲
+在插件根目錄執行，依序測試 PNG 解析、無聲影片、有聲影片與純音訊播放器
 
-請使用長度超過 7 秒的本機影片，最後一個指令的第一部影片要有音軌，第二部影片需完全沒有音軌
+請選用長度超過 7 秒的本機檔案
+
+- demo.mov 需要有視訊和音訊，silent.mp4 只能有視訊
+- cover.m4a 需要內嵌封面，audio-only.mp4 只能有音軌且沒有封面
+- 音樂測試可繼續傳入其他有封面的檔案，例如 MP3 及 FLAC
+- 測試封面時建議使用短標題與正常大小的終端機視窗
 
 ```sh
 nvim --clean -i NONE -l tests/run.lua
 nvim --clean -i NONE -l tests/run.lua "$HOME/Movies/demo.mov"
 nvim --clean -i NONE -l tests/audio.lua "$HOME/Movies/demo.mov" "$HOME/Movies/silent.mp4"
+nvim --clean -i NONE -l tests/music.lua "$HOME/Music/cover.m4a" "$HOME/Music/audio-only.mp4"
 ```
 
 播放測試需要 FFmpeg 與 ffprobe，音訊測試另需 mpv

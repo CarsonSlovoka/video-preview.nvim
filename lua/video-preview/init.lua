@@ -1,4 +1,5 @@
 local decoder = require('video-preview.decoder')
+local media = require('video-preview.media')
 local Audio = require('video-preview.audio')
 local view = require('video-preview.view')
 local M = {}
@@ -20,6 +21,7 @@ local defaults = {
     muted = false,
     delay = 0,
     fallback = true,
+    cover = true,
   },
 }
 local config = defaults
@@ -38,7 +40,7 @@ function M.setup(opts)
   local cfg = vim.tbl_deep_extend('force', defaults, opts)
   local a = cfg.audio
   assert(a.backend == 'mpv', '目前只支援 mpv')
-  for _, key in ipairs({ 'enabled', 'muted', 'fallback' }) do
+  for _, key in ipairs({ 'enabled', 'muted', 'fallback', 'cover' }) do
     vim.validate('audio.' .. key, a[key], 'boolean')
   end
   vim.validate('audio.mpv', a.mpv, 'string')
@@ -80,6 +82,8 @@ local function close(s, deferred)
   cancel(s)
   if s.audio then s.audio:close() end
   if s.probe then s.probe:close() end
+  if s.cover_job then s.cover_job:close() end
+  if s.tick then s.tick:close() end
   view.destroy(s, deferred)
 end
 
@@ -87,7 +91,53 @@ function M.stop()
   close(current, false)
 end
 
+-- mpv drives the audio-only timeline, even when the artwork is unavailable.
+local function song(s, at, paused)
+  s.ended, s.paused = false, paused
+  s.pos = math.max(0, at)
+  if s.duration and s.pos >= s.duration then
+    s.pos, s.ended, s.paused = s.duration, true, true
+    s.audio:hold()
+  else
+    s.audio:cue(s.pos, 0, paused)
+  end
+  view.status(s)
+end
+
+local function track_progress(s)
+  -- Coalesce updates if the editor is busy. All UI work runs on the main loop.
+  s.tick = assert(vim.uv.new_timer())
+  local queued = false
+  s.tick:start(0, 100, function()
+    if queued then return end
+    queued = true
+    vim.schedule(function()
+      queued = false
+      if current ~= s or not s.audio or s.audio.closed then return end
+      local a = s.audio
+      s.duration = s.duration or a.duration
+      if not s.paused and a.ready then
+        -- eof-reached may precede the end of buffered sound. With keep-open,
+        -- mpv sets pause only after the output device drains.
+        if a.eof and a.device_paused and a.running then
+          s.pos, s.paused, s.ended = s.duration or a.position or s.pos, true, true
+          s.duration = s.duration or (s.pos > 0 and s.pos or nil)
+          a:hold()
+        elseif a.position then
+          s.pos = math.max(0, math.min(a.position, s.duration or math.huge))
+        end
+      end
+      view.status(s)
+    end)
+  end)
+end
+
 local function play(s, at, paused, keep_audio)
+  if s.kind == 'loading' then
+    s.pos, s.paused = math.max(0, at), paused
+    return
+  end
+  if s.kind == 'audio' then return song(s, at, paused) end
   cancel(s)
   local serial = s.serial
   local limit = s.duration and math.max(0, s.duration - 1 / s.cfg.fps) or math.huge
@@ -142,7 +192,7 @@ local function audio_error(s, reason)
   if current ~= s then return false end
   if s.audio then s.audio:close() end
   s.audio, s.audio_error = nil, reason
-  if not s.cfg.audio.fallback then
+  if s.kind == 'audio' or not s.cfg.audio.fallback then
     close(s)
     return warn(reason)
   end
@@ -161,7 +211,7 @@ function M.toggle()
     play(s, 0, false)
   elseif s.paused then
     play(s, s.pos, false)
-  elseif s.id and s.last == s.pos then
+  elseif s.kind == 'audio' or (s.id and s.last == s.pos) then
     cancel(s)
     if s.audio then s.audio:hold() end
     s.paused = true
@@ -202,7 +252,7 @@ end
 -- target and presentation clock together instead of using mpv's video sync.
 function M.offset(delta)
   local s = current
-  if not s or not s.audio then return end
+  if not s or s.kind ~= 'video' or not s.audio then return end
   assert(delta == nil or (type(delta) == 'number' and delta % 1 == 0), '請指定整數毫秒')
   s.delay = delta and math.max(-5000, math.min(5000, s.delay + delta)) or 0
   if not s.paused then play(s, s.pos, false) else view.status(s) end
@@ -215,6 +265,11 @@ function M.status()
     path = s.path,
     position = s.pos,
     duration = s.duration,
+    kind = s.kind,
+    title = s.tags.title or s.name,
+    artist = s.tags.artist,
+    album = s.tags.album,
+    cover = s.kind == 'audio' and s.id ~= nil,
     paused = s.paused,
     ended = s.ended,
     win = s.win,
@@ -231,28 +286,86 @@ function M.status()
   }
 end
 
+local function graphics(s)
+  if not vim.ui.img or not vim.ui.img.set or not vim.ui.img.del then return false end
+  if not s.cfg.check_terminal or type(vim.ui.img._supported) ~= 'function' then return true end
+  local ok, supported = pcall(vim.ui.img._supported, { timeout = 450 })
+  return ok and supported
+end
+
+local function load_cover(s, index)
+  if not index or not s.cfg.audio.cover or vim.fn.executable(s.cfg.ffmpeg) ~= 1 then return end
+  if not graphics(s) or current ~= s then return end
+  s.cover_job = media.cover(s.path, s.cfg, index, function(frame)
+    if current ~= s then return end
+    s.cover_job = nil
+    if not frame then return end
+    s.art = frame
+    view.layout(s)
+  end)
+end
+
+local function begin(s, info)
+  local function fail(message)
+    close(s)
+    return warn(message)
+  end
+  info = info or {}
+  s.tags, s.details = info.tags or {}, info.details
+  local solo = s.force_audio or (info.audio and not info.video)
+  if solo and s.override == false then
+    return fail('檔案只有音軌，請使用 :AudioPreview 播放')
+  end
+  if solo and info.video and not info.audio then return fail('檔案沒有音軌') end
+  if not solo then
+    if vim.fn.executable(s.cfg.ffmpeg) ~= 1 then return fail('找不到 ' .. s.cfg.ffmpeg) end
+    local supported = graphics(s)
+    if current ~= s then return false end
+    if not supported then return fail('影片需要支援 Kitty 圖形協定的終端機') end
+  end
+  s.kind = solo and 'audio' or 'video'
+  if solo then
+    s.duration = info.audio_duration or info.duration
+  else
+    s.duration = info.video_duration or info.duration
+  end
+  if solo then s.delay = 0 end
+  view.layout(s)
+  if solo or s.sound then
+    if not solo and info.video and not info.audio then
+      return audio_error(s, '影片沒有音軌')
+    end
+    local reason
+    s.audio, reason = Audio.open(s.path, s.cfg.audio, function(message)
+      audio_error(s, message)
+    end, solo)
+    if not s.audio then return audio_error(s, reason) end
+  end
+  play(s, s.pos, s.paused)
+  if solo then
+    track_progress(s)
+    load_cover(s, info.cover)
+  end
+  return true
+end
+
 function M.open(path, opts)
   opts = opts or {}
   local sound = opts.audio
   if sound == nil then sound = config.audio.enabled end
   vim.validate('audio', sound, 'boolean')
-  if vim.fn.has('nvim-0.13') == 0 or not vim.ui.img or not vim.ui.img.set or not vim.ui.img.del then
-    return warn('需要 Neovim 0.13 以上及 vim.ui.img')
+  if opts.audio_only ~= nil then vim.validate('audio_only', opts.audio_only, 'boolean') end
+  if vim.fn.has('nvim-0.13') == 0 then return warn('需要 Neovim 0.13 以上') end
+  if (opts.audio_only or (sound and not config.audio.fallback))
+      and vim.fn.executable(config.audio.mpv) ~= 1 then
+    return warn('找不到 mpv')
   end
-  if vim.fn.executable(config.ffmpeg) ~= 1 then return warn('找不到 ' .. config.ffmpeg) end
   if not path or path == '' then path = vim.api.nvim_buf_get_name(0) end
   if path == '' then return warn('請指定本機影片路徑') end
   path = vim.fs.abspath(path)
   local stat = vim.uv.fs_stat(path)
   if not stat or stat.type ~= 'file' or vim.fn.filereadable(path) ~= 1 then
     return warn('找不到可讀取的本機檔案 ' .. path)
-  end
-  -- _supported is optional and experimental. Never fall back to a file viewer.
-  if config.check_terminal and type(vim.ui.img._supported) == 'function' then
-    local ok, supported = pcall(vim.ui.img._supported, { timeout = 450 })
-    if not ok or not supported then
-      return warn('未偵測到 Kitty 圖形協定，請使用支援此協定的終端機')
-    end
   end
   M.stop()
   local s = {
@@ -261,6 +374,13 @@ function M.open(path, opts)
     pos = 0,
     cfg = config,
     serial = 0,
+    kind = 'loading',
+    tags = {},
+    paused = false,
+    ended = false,
+    sound = sound,
+    override = opts.audio,
+    force_audio = opts.audio_only,
     muted = config.audio.muted,
     volume = config.audio.volume,
     delay = config.audio.delay,
@@ -280,18 +400,16 @@ function M.open(path, opts)
       [']'] = { function() M.offset(50) end, '聲音延後 50 毫秒' },
       ['<Bslash>'] = { function() M.offset() end, '重設影音偏移' },
     }, function(deferred) close(s, deferred) end)
-    s.probe = decoder.probe(path, s.cfg, function(duration)
-      if current == s then
-        s.duration = duration
-        view.status(s)
+    s.probe = media.probe(path, s.cfg, function(info)
+      if current ~= s then return end
+      s.probe = nil
+      local started, reason = pcall(begin, s, info)
+      if not started then
+        close(s)
+        warn(reason)
       end
     end)
-    if sound then
-      local reason
-      s.audio, reason = Audio.open(path, s.cfg.audio, function(message) audio_error(s, message) end)
-      if not s.audio then return audio_error(s, reason) end
-    end
-    play(s, 0, false)
+    if not s.probe then return begin(s) end
     return true
   end)
   if not ok then

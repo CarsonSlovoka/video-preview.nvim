@@ -1,16 +1,13 @@
 local api = vim.api
 local M = {}
 
-local function clock(seconds)
-  if not seconds then return '--:--' end
-  seconds = math.floor(seconds)
-  return ('%02d:%02d'):format(math.floor(seconds / 60), seconds % 60)
-end
+local player = require('video-preview.player')
+local clock = player.clock
 
 local function geometry(s)
   local width = math.max(1, math.min(vim.o.columns - 4, math.floor(vim.o.columns * 0.84)))
   local height = math.max(1, math.min(vim.o.lines - vim.o.cmdheight - 4, math.floor(vim.o.lines * 0.8)))
-  return {
+  local opts = {
     relative = 'editor',
     width = width,
     height = height,
@@ -20,10 +17,18 @@ local function geometry(s)
     title = ' ' .. s.name .. ' ',
     title_pos = 'center',
   }
+  return s.kind == 'audio' and player.layout(s, opts) or opts
+end
+
+function M.layout(s)
+  api.nvim_win_set_config(s.win, geometry(s))
+  s.footer, s.layout = nil, nil
+  M.status(s)
 end
 
 function M.status(s)
-  local state = s.ended and '結束' or s.paused and '暫停' or '播放'
+  if s.kind == 'audio' then return player.render(s) end
+  local state = s.kind == 'loading' and '讀取中' or s.ended and '結束' or s.paused and '暫停' or '播放'
   local text = (' %s  %s / %s '):format(state, clock(s.pos), clock(s.duration))
   if s.audio then
     local sound = s.muted and '靜音' or ('音量 %d%%'):format(s.volume)
@@ -67,11 +72,15 @@ end
 function M.create(s, actions, close)
   s.buf = api.nvim_create_buf(false, true)
   local bo = vim.bo[s.buf]
+  bo.undolevels = -1
   bo.bufhidden, bo.swapfile, bo.undofile, bo.modifiable = 'wipe', false, false, false
   local opts = geometry(s)
   opts.style, opts.noautocmd = 'minimal', true
   s.win = api.nvim_open_win(s.buf, true, opts)
   vim.wo[s.win].winfixbuf = true
+  vim.wo[s.win].wrap = false
+  vim.wo[s.win].scrolloff = 0
+  vim.wo[s.win].sidescrolloff = 0
   s.group = api.nvim_create_augroup('VideoPreviewWindow', { clear = true })
   for key, spec in pairs(actions) do
     vim.keymap.set('n', key, spec[1], {
@@ -81,9 +90,8 @@ function M.create(s, actions, close)
   api.nvim_create_autocmd('VimResized', {
     group = s.group,
     callback = function()
-      api.nvim_win_set_config(s.win, geometry(s))
-      M.status(s)
-      if s.id then vim.ui.img.set(s.id, placement(s)) end
+      M.layout(s)
+      if s.kind == 'video' and s.id then vim.ui.img.set(s.id, placement(s)) end
     end,
   })
   api.nvim_create_autocmd({ 'BufLeave', 'BufWipeout', 'WinLeave' }, {

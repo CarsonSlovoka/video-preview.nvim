@@ -1,0 +1,102 @@
+-- Only request the metadata needed by the player. Never ask for packet data,
+-- attachment payloads, or arbitrary (potentially very large) tags.
+local PNG = require('video-preview.png')
+local M = {}
+
+function M.environment()
+  local env = vim.fn.environ()
+  env.FFREPORT = nil
+  return env
+end
+
+function M.tags(raw)
+  local tags = {}
+  for key, value in pairs(raw or {}) do
+    if type(value) == 'string' then
+      local clean = vim.trim(value:gsub('%c', ' '):gsub(' +', ' '))
+      if clean ~= '' then tags[key:lower()] = vim.fn.strcharpart(clean, 0, 512) end
+    end
+  end
+  return tags
+end
+
+local function duration(value)
+  local n = tonumber(value)
+  if n and n > 0 and n < math.huge then return n end
+end
+
+function M.describe(info)
+  local format = info.format or {}
+  local media = { tags = M.tags(format.tags), duration = duration(format.duration) }
+  for _, stream in ipairs(info.streams or {}) do
+    local flags = stream.disposition or {}
+    if stream.codec_type == 'audio' and not media.audio then
+      media.audio = true
+      media.audio_duration = duration(stream.duration)
+      local details = {}
+      if stream.codec_name then details[#details + 1] = stream.codec_name:upper() end
+      local rate = tonumber(stream.sample_rate)
+      if rate then details[#details + 1] = ('%g kHz'):format(rate / 1000) end
+      if stream.channels == 1 then
+        details[#details + 1] = '單聲道'
+      elseif stream.channels == 2 then
+        details[#details + 1] = '立體聲'
+      elseif stream.channels then
+        details[#details + 1] = stream.channels .. ' 聲道'
+      end
+      media.details = table.concat(details, '  ·  ')
+      media.tags = vim.tbl_extend('keep', media.tags, M.tags(stream.tags))
+    elseif stream.codec_type == 'video' then
+      if flags.attached_pic == 1 then
+        local comment = M.tags(stream.tags).comment or ''
+        if not media.cover or comment:lower():find('front', 1, true) then
+          media.cover = stream.index
+        end
+      elseif flags.timed_thumbnails ~= 1 and not media.video then
+        media.video = true
+        media.video_duration = duration(stream.duration)
+      end
+    end
+  end
+  return media
+end
+
+local function run(cmd, callback)
+  local ok, job = pcall(vim.system, cmd, {
+    env = M.environment(), clear_env = true, timeout = 5000, stderr = false, text = false,
+  }, vim.schedule_wrap(function(result)
+    callback(result.code == 0 and result.stdout or nil)
+  end))
+  if ok then return job end
+end
+
+function M.probe(path, cfg, callback)
+  if not cfg.ffprobe or vim.fn.executable(cfg.ffprobe) ~= 1 then return end
+  return run({
+    cfg.ffprobe, '-v', 'error', '-protocol_whitelist', 'file', '-show_entries',
+    'stream=index,codec_type,codec_name,sample_rate,channels,duration:stream_disposition=attached_pic,timed_thumbnails'
+    .. ':stream_tags=title,artist,album,comment:format=duration:format_tags=title,artist,album',
+    '-of', 'json', path,
+  }, function(bytes)
+    local ok, info = pcall(vim.json.decode, bytes or '')
+    if ok and type(info) == 'table' then callback(M.describe(info)) else callback(nil) end
+  end)
+end
+
+-- An attached picture is a single stream, independent of the playback cursor.
+-- Decode it once and reuse its placement even after seeks or a replay.
+function M.cover(path, cfg, index, callback)
+  return run({
+    cfg.ffmpeg, '-nostdin', '-v', 'error', '-protocol_whitelist', 'file',
+    '-threads', '1', '-i', path, '-map', '0:' .. index, '-an', '-sn', '-dn',
+    '-frames:v', '1', '-filter_threads', '1', '-vf',
+    'scale=512:512:force_original_aspect_ratio=decrease,setsar=1',
+    '-pix_fmt', 'rgb24', '-c:v', 'png', '-threads', '1', '-f', 'image2pipe', 'pipe:1',
+  }, function(bytes)
+    local parser = PNG.new(2 * 1024 * 1024)
+    local ok, frame = pcall(parser.take, parser, bytes)
+    callback(ok and frame or nil)
+  end)
+end
+
+return M

@@ -2,32 +2,7 @@ local uv = vim.uv
 local PNG = require('video-preview.png')
 local M = {}
 
--- Do not inherit FFmpeg's opt-in report file, even from a debugging shell.
-local function environment()
-  local env = vim.fn.environ()
-  env.FFREPORT = nil
-  return env
-end
-
--- Duration is optional. Decoding can start while ffprobe is still running.
-function M.probe(path, config, callback)
-  if not config.ffprobe or vim.fn.executable(config.ffprobe) ~= 1 then return end
-  local ok, job = pcall(vim.system, {
-    config.ffprobe, '-v', 'error', '-protocol_whitelist', 'file',
-    '-select_streams', 'V:0', '-show_entries', 'stream=duration:format=duration',
-    '-of', 'json', path,
-  }, {
-    env = environment(), clear_env = true, timeout = 5000, stderr = false,
-  }, vim.schedule_wrap(function(result)
-    if result.code ~= 0 then return end
-    local valid, info = pcall(vim.json.decode, result.stdout or '')
-    if not valid or type(info) ~= 'table' then return end
-    local stream = (info.streams or {})[1] or {}
-    local length = tonumber(stream.duration) or tonumber((info.format or {}).duration)
-    if length and length > 0 and length < math.huge then callback(length) end
-  end))
-  if ok then return job end
-end
+local environment = require('video-preview.media').environment
 
 local function args(path, cfg, position, single)
   local scale = ('scale=%d:%d:force_original_aspect_ratio=decrease:flags=bilinear,setsar=1')
