@@ -51,3 +51,16 @@ control('Stop', 'stop', '關閉指定播放器')
 vim.api.nvim_create_user_command('VideoPreviewStopAll', function()
   require('video-preview').stop_all()
 end, { desc = '停止全部播放器' })
+
+vim.api.nvim_create_user_command('VideoPreviewSeek', function(args)
+  require('video-preview').seek_to(args.args ~= '' and args.args or nil)
+end, { nargs = '?', desc = '跳到指定時間，接受秒數、分:秒或時:分:秒' })
+
+-- Set only the local value for this buffer in this window, not the default
+-- inherited by other buffers opened in the same editing window.
+vim.api.nvim_create_autocmd({ 'FileType', 'BufWinEnter', 'WinEnter' }, {
+  group = vim.api.nvim_create_augroup('VideoPreviewOptions', { clear = true }),
+  callback = function()
+    if vim.bo.filetype == 'videopreview' then vim.wo[0][0].signcolumn = 'no' end
+  end,
+})

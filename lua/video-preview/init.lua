@@ -2,6 +2,7 @@ local decoder = require('video-preview.decoder')
 local media = require('video-preview.media')
 local Audio = require('video-preview.audio')
 local view = require('video-preview.view')
+local controls = require('video-preview.controls')
 local M = {}
 local api, uv = vim.api, vim.uv
 local players, sequence = {}, 0
@@ -115,6 +116,11 @@ local function close(s, deferred)
   if s.probe then s.probe:close() end
   if s.cover_job then s.cover_job:close() end
   if s.tick then s.tick:close() end
+  if deferred then
+    vim.schedule(function() controls.close_help(s) end)
+  else
+    controls.close_help(s)
+  end
   view.destroy(s, deferred)
 end
 
@@ -347,6 +353,53 @@ function M.seek(delta, buf)
   play(s, s.pos + delta, s.paused)
 end
 
+function M.seek_to(value, buf)
+  local s = resolve(buf)
+  if not s then return warn('找不到播放器') end
+  if value == nil then
+    -- vim.ui.input may complete asynchronously, after a buffer switch.
+    vim.ui.input({ prompt = '跳到時間（秒、分:秒、時:分:秒） ' }, function(input)
+      if not s.closed and input and vim.trim(input) ~= '' then M.seek_to(input, s.buf) end
+    end)
+    return true
+  end
+  local at = controls.parse_time(value)
+  if not at then return warn('請輸入秒數、分:秒或時:分:秒，例如 90、1:30 或 0:01:30.5') end
+  if s.duration and at > s.duration then return warn('指定時間超過媒體長度') end
+  local final = s.kind == 'video' and at == s.duration
+  play(s, at, s.paused or final, false, final)
+  return true
+end
+
+function M.zoom(delta, buf)
+  local s = resolve(buf)
+  if not s or s.kind ~= 'video' then return end
+  if delta ~= nil then assert(type(delta) == 'number' and delta % 1 == 0, '請指定整數百分點') end
+  s.zoom = delta and math.max(20, math.min(100, s.zoom + delta)) or 100
+  view.layout(s)
+  return s.zoom
+end
+
+function M.quality(delta, buf)
+  local s = resolve(buf)
+  if not s or s.kind ~= 'video' then return end
+  if delta ~= nil then assert(type(delta) == 'number' and delta % 1 == 0, '請指定整數級距') end
+  local level = delta and math.max(1, math.min(#s.levels, s.level + delta)) or s.base_level
+  if s.level ~= level then
+    local size = s.levels[level]
+    s.level, s.cfg.width, s.cfg.height = level, size.width, size.height
+    if s.idle then
+      -- Decode at the new resolution only when a view reappears.
+      s.frame = nil
+    else
+      -- Keep mpv running through the decoder switch. For a paused video
+      -- request one PNG at the same position, including the final frame.
+      play(s, s.pos, s.paused, true, s.ended)
+    end
+  end
+  return s.cfg.width, s.cfg.height
+end
+
 function M.restart(buf)
   local s = resolve(buf)
   if s then
@@ -405,6 +458,9 @@ function M.status(buf)
     artist = s.tags.artist,
     album = s.tags.album,
     cover = cover,
+    zoom = s.kind == 'video' and s.zoom or nil,
+    width = s.kind == 'video' and s.cfg.width or nil,
+    height = s.kind == 'video' and s.cfg.height or nil,
     hidden = s.hidden,
     paused = s.paused,
     ended = s.ended,
@@ -617,6 +673,7 @@ function M.open(path, opts)
   local display = opts.display or config.display
   assert(modes[display], '不支援的顯示方式')
   local buf = api.nvim_create_buf(true, true)
+  local levels, base = controls.resolutions(config.width, config.height)
   local s = {
     buf = buf,
     display = display,
@@ -624,8 +681,12 @@ function M.open(path, opts)
     creating = true,
     path = path,
     name = vim.fs.basename(path):gsub('%c', ' '),
+    zoom = 100,
+    levels = levels,
+    base_level = base,
+    level = base,
     pos = 0,
-    cfg = config,
+    cfg = vim.deepcopy(config),
     serial = 0,
     kind = 'loading',
     tags = {},
@@ -642,20 +703,8 @@ function M.open(path, opts)
   players[buf] = s
   touch(s)
   local ok, result = pcall(function()
-    view.create(s, {
-      ['<Space>'] = { M.toggle, '暫停或繼續播放' },
-      h = { function() M.seek(-s.cfg.seek) end, '倒退' },
-      l = { function() M.seek(s.cfg.seek) end, '快進' },
-      r = { M.restart, '從頭播放' },
-      ['<Esc>'] = { M.hide, '隱藏預覽並保留播放狀態' },
-      q = { M.stop, '關閉影片預覽' },
-      m = { M.mute, '切換靜音' },
-      ['+'] = { function() M.volume(5) end, '音量增加 5%' },
-      ['-'] = { function() M.volume(-5) end, '音量減少 5%' },
-      ['['] = { function() M.offset(-50) end, '聲音提前 50 毫秒' },
-      [']'] = { function() M.offset(50) end, '聲音延後 50 毫秒' },
-      ['<Bslash>'] = { function() M.offset() end, '重設影音偏移' },
-    })
+    controls.bind(s, M)
+    view.create(s)
     s.creating = false
     refresh()
     if s.closed then return false end

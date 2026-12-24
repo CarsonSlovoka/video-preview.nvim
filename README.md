@@ -11,6 +11,8 @@
 
 純音訊模式由 mpv 播放，支援音樂標籤、內嵌專輯封面、播放進度條與音量控制
 
+播放時按 `?` 查看目前可用的快捷鍵，按 `t` 輸入目標時間。影片可用 `<`、`>` 縮放，用 `J`、`K` 調整解析度
+
 ## 快速開始
 
 一邊寫程式一邊看影片，可用以下指令在旁邊開啟有聲影片，接著按 `Ctrl-w p` 回到編輯區
@@ -84,6 +86,7 @@ unzip video-preview.nvim.zip -d "$dest"
 - `:VideoPreviewSilent`　單次強制無聲，不啟動 mpv，遇到純音訊檔會提示改用 AudioPreview
 - `:VideoPreviewHide`　隱藏播放器，保留目前的播放或暫停狀態
 - `:VideoPreviewShow`　回到原本的播放器，顯示目前進度
+- `:VideoPreviewSeek [時間]`　跳到指定時間，省略時開啟輸入提示
 - `:VideoPreviewToggle`　暫停或繼續播放，不改變目前的視窗
 - `:VideoPreviewStop`　關閉預覽並停止影音程序
 
@@ -193,13 +196,16 @@ require('video-preview').setup({ audio = { cover = false } })
 
 ## 快捷鍵
 
-以下按鍵只在預覽視窗的普通模式生效
+以下按鍵只在 `filetype=videopreview` 的播放器 buffer 普通模式生效。播放器的視窗會使用 `signcolumn=no`，切回一般文件時沿用文件原本的設定
+
+按 `?` 開啟快捷鍵說明。內容依目前媒體類型及聲音狀態顯示，`h`、`l` 會列出實際設定的秒數。視窗較小時可按 `j`、`k` 捲動。在說明視窗內按 `?`、`Esc` 或 `q` 只會關閉說明，播放會繼續
 
 ### 播放控制
 
 - **Space**　暫停或繼續播放
 - **h**　倒退 5 秒
 - **l**　快進 5 秒
+- **t**　輸入播放時間
 - **r**　從頭重新播放
 - **Esc**　隱藏播放器並回到編輯區
 - **q**　關閉預覽並停止影音程序
@@ -209,6 +215,46 @@ require('video-preview').setup({ audio = { cover = false } })
 播放結束時保留歌曲資訊或影片最後一張畫面，按 Space 或 r 從頭播放
 
 調整視窗或終端機大小時，插件會重新計算圖片位置
+
+### 輸入播放時間
+
+在影片或音樂播放器按 `t`，輸入目標時間後按 Enter。也可以使用 `:VideoPreviewSeek` 開啟輸入提示，或直接在指令後面帶入時間
+
+| 輸入範例 | 跳轉位置 |
+| --- | --- |
+| `90` | 1 分 30 秒 |
+| `1:30` | 1 分 30 秒 |
+| `1:30.5` | 1 分 30.5 秒 |
+| `1:02:03` | 1 小時 2 分 3 秒 |
+
+```vim
+:VideoPreviewSeek 90
+:VideoPreviewSeek 01:30.5
+:VideoPreviewSeek 1:02:03
+```
+
+這是從開頭算起的時間。若只想往前或往後移動幾秒，可用 `h` 和 `l`。輸入框按 Esc 或留空會取消。格式錯誤或超過已知片長時會提示，原本的播放不受影響。播放中跳轉會繼續播放，暫停中跳轉會維持暫停
+
+分秒格式的分鐘可以超過 59，例如 `75:00`。使用時分秒格式時，分鐘須小於 60。含冒號的時間中，秒數也須小於 60。可輸入小數秒，實際畫面精度仍受影格率與來源影片影響
+
+### 影片尺寸與解析度
+
+| 按鍵 | 操作 | 影響 |
+| --- | --- | --- |
+| `<`、`>` | 縮小、放大，每次 10 個百分點 | 改變終端機裡的顯示尺寸 |
+| `=` | 還原為 100% | 依視窗可用空間等比例顯示 |
+| `J`、`K` | 降低、提高一級解析度 | 改變 FFmpeg 輸出的影格像素上限 |
+| `R` | 還原解析度 | 回到開啟這個播放器時的 width 和 height |
+
+畫面上方顯示縮放比例與解析度上限。初始比例為 100%，可縮至 20%。`>` 在 100% 時已達上限，若想再放大請擴大視窗。縮放時保留完整畫面與長寬比，不改變分割視窗尺寸，也不重新啟動 FFmpeg
+
+解析度以初始寬高的 0.5、0.75、1、1.5、2、3 倍分級，每邊限制在 16 至 3840 像素。使用預設值時，從低到高依序為 320×180、480×270、640×360、960×540、1280×720、1920×1080。實際輸出會依來源比例縮放
+
+例如只想讓影片在畫面中小一點，按兩次 `<` 即可縮到 80%。若是畫面更新跟不上，按 `J` 降低處理與傳輸的資料量。提高解析度無法增加來源檔缺少的細節，也會增加 CPU 與終端機傳輸負擔
+
+切換解析度時會重新啟動該影片的 FFmpeg，畫面可能短暫停留在上一張影格，有聲影片沿用同一個 mpv。暫停時只重新取得一張影格。`r` 是從頭播放，`R` 才是重設解析度
+
+這些設定只影響目前的播放器。若兩個分割視窗顯示同一個 buffer，會共用縮放比例與解析度，各自依可用空間置中。再次開啟同一個檔案則使用初始值
 
 ### 音訊控制
 
@@ -375,6 +421,25 @@ if s and s.audio.ready then
 end
 ```
 
+以下函式可以直接指定時間或調整影片。函式依序列出各項用法，可依需求個別呼叫
+
+```lua
+local video = require('video-preview')
+local s = video.status()
+if s then
+  video.seek_to('01:30.5', s.buf) -- 跳到 90.5 秒，也接受數值
+  -- video.seek_to(nil, s.buf)   -- 顯示時間輸入框
+  if s.kind == 'video' then
+    video.zoom(-10, s.buf)        -- 縮小 10 個百分點
+    video.quality(1, s.buf)       -- 提高一級解析度
+    -- video.zoom(nil, s.buf)     -- 還原為 100%
+    -- video.quality(nil, s.buf)  -- 還原開啟時的解析度
+  end
+end
+```
+
+`seek_to` 使用絕對時間，`seek` 使用相對秒數。影片的 `status()` 另外包含 `zoom`（百分比）、`width` 和 `height`（像素上限）
+
 控制函式的最後一個參數可指定 buffer 編號，省略時使用目前或最近使用的播放器。指定 `0` 時只選目前的 buffer。查無指定播放器時 `status(bufnr)` 回傳 nil
 
 狀態包含 `path`、`buf`、`display`、`lifecycle`、`kind`、`paused`、`ended` 及 `audio`。`wins` 列出目前分頁顯示該 buffer 的視窗，`win` 是其中一個視窗，隱藏時為 nil。`decoding` 表示影片影像解碼工作是否仍在執行。切換視窗後，顯示狀態會在下一輪事件迴圈更新
@@ -479,10 +544,11 @@ nvim --clean -i NONE -l tests/run.lua "$HOME/Movies/demo.mov"
 nvim --clean -i NONE -l tests/audio.lua "$HOME/Movies/demo.mov" "$HOME/Movies/silent.mp4"
 nvim --clean -i NONE -l tests/music.lua "$HOME/Music/cover.m4a" "$HOME/Music/audio-only.mp4"
 nvim --clean -i NONE -l tests/buffers.lua "$HOME/Movies/demo.mov" "$HOME/Music/audio-only.mp4"
+nvim --clean -i NONE -l tests/controls.lua "$HOME/Movies/demo.mov" "$HOME/Music/audio-only.mp4"
 ```
 
 播放測試需要 FFmpeg 與 ffprobe，音訊測試另需 mpv
 
-測試包含多播放器並行、相同檔案重複開啟、同一 buffer 多視窗、兩種生命週期、浮窗、讀取時隱藏、切換視窗與分頁、背景播放與暫停、還原影格及封面、停止後釋放子程序
+快捷鍵測試會確認 signcolumn、說明視窗、時間輸入、實際 PNG 像素、縮放、影音程序與播放器隔離。其他測試包含多播放器並行、相同檔案重複開啟、同一 buffer 多視窗、兩種生命週期、浮窗、讀取時隱藏、切換視窗與分頁、背景播放與暫停、還原影格及封面、停止後釋放子程序
 
 測試攔截終端機圖形資料，音訊測試使用真正的 mpv 搭配虛擬輸出 `--ao=null`，可驗證通訊和播放時間，不會從喇叭發聲

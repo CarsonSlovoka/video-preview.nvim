@@ -86,6 +86,7 @@ function M.render(s, w, h, art)
   end
   if h >= 2 then center(bottom - 1, times, 'NormalFloat') end
   center(bottom, state .. '    ' .. vol, s.paused and 'DiagnosticWarn' or 'DiagnosticOk')
+  if bottom < h and w >= 28 then center(bottom + 1, 't 跳轉  ·  ? 快捷鍵', 'Comment') end
 end
 
 return M

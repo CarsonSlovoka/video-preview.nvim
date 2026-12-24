@@ -144,7 +144,7 @@ assert(get('time-pos') > 5)
 key('r')
 rolling()
 assert(get('time-pos') < 2)
-print('PASS all 11 keys and actual mpv pause, volume, mute and position')
+print('PASS playback and audio keys and actual mpv pause, volume, mute and position')
 
 -- Test the sign of each adjustment against the mpv clock, including the
 -- initial silence needed when a positive offset exceeds the starting time.

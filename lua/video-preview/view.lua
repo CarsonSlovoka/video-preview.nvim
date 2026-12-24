@@ -17,7 +17,7 @@ local function geometry(s)
     col = math.max(0, math.floor((vim.o.columns - w - 2) / 2)),
     title = ' ' .. s.name .. ' ',
     title_pos = 'center',
-    footer = ' Space 暫停/繼續  h/l 跳轉  Esc 隱藏  q 關閉 ',
+    footer = ' Space 暫停/繼續  t 跳轉  ? 快捷鍵  Esc 隱藏  q 關閉 ',
     footer_pos = 'center',
   }
 end
@@ -88,6 +88,10 @@ local function draw(s, v, frame, top, rows, fresh)
   local ratio = frame.width / frame.height * s.cfg.cell_ratio
   local w = math.max(1, math.min(v.width, math.floor(rows * ratio + 0.5)))
   local h = math.max(1, math.min(rows, math.floor(v.width / ratio + 0.5)))
+  if s.kind == 'video' then
+    w = math.max(1, math.floor(w * s.zoom / 100 + 0.5))
+    h = math.max(1, math.floor(h * s.zoom / 100 + 0.5))
+  end
   local box = {
     row = v.row + top + math.floor((rows - h) / 2),
     col = v.col + math.floor((v.width - w) / 2),
@@ -112,13 +116,16 @@ function M.status(s)
   if s.kind == 'audio' then return player.render(s, s.width, s.height, s.art_rows) end
   local state = s.kind == 'loading' and '讀取中' or s.ended and '結束' or s.paused and '暫停' or '播放'
   local text = ('%s  %s / %s'):format(state, player.clock(s.pos), player.clock(s.duration))
+  if s.kind == 'video' then
+    text = text .. ('  %d%%  %d×%d'):format(s.zoom, s.cfg.width, s.cfg.height)
+  end
   if s.audio then
     local sound = s.muted and '靜音' or ('音量 %d%%'):format(s.volume)
     text = text .. ('  %s  %+d ms'):format(sound, s.delay)
   elseif s.audio_error then
     text = text .. '  無聲 · ' .. s.audio_error
   end
-  text = player.fit(text .. '  ' .. s.name, math.max(1, s.width - 1))
+  text = player.fit(text .. '  ? 快捷鍵  ' .. s.name, math.max(1, s.width - 1))
   if s.footer ~= text then
     vim.bo[s.buf].modifiable = true
     api.nvim_buf_set_lines(s.buf, 0, -1, false, { text })
@@ -140,6 +147,9 @@ function M.layout(s, force)
         api.nvim_win_set_config(win, opts)
         s.geometry = opts
       end
+    end
+    if vim.bo[s.buf].filetype == 'videopreview' and vim.wo[win][0].signcolumn ~= 'no' then
+      vim.wo[win][0].signcolumn = 'no'
     end
     local info = vim.fn.getwininfo(win)[1]
     local cfg = api.nvim_win_get_config(win)
@@ -168,7 +178,7 @@ end
 
 function M.sync(s, visible, transition, force)
   for win, v in pairs(s.views) do
-    if not visible[win] then
+    if visible[win] == nil then
       clear(v)
       s.views[win] = nil
     end
@@ -186,7 +196,7 @@ function M.sync(s, visible, transition, force)
   M.layout(s, force)
 end
 
-function M.create(s, actions)
+function M.create(s)
   local bo = vim.bo[s.buf]
   bo.undolevels = -1
   bo.bufhidden, bo.swapfile, bo.undofile, bo.modifiable = 'hide', false, false, false
@@ -194,11 +204,6 @@ function M.create(s, actions)
   s.uri = ('%s://%d/%s'):format(prefix, s.buf, s.name)
   api.nvim_buf_set_name(s.buf, s.uri)
   bo.filetype = 'videopreview'
-  for key, spec in pairs(actions) do
-    vim.keymap.set('n', key, spec[1], {
-      buffer = s.buf, silent = true, nowait = true, desc = spec[2],
-    })
-  end
   M.open(s, s.display)
 end
 
