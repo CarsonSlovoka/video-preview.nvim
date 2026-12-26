@@ -30,10 +30,20 @@ function M.parse_time(value)
 end
 
 -- Scale from the original bounds, never from a previously rounded size.
-function M.resolutions(width, height)
+function M.resolutions(width, height, max_width, max_height)
   local levels, base = {}, nil
-  local lo, hi = 16 / math.min(width, height), 3840 / math.max(width, height)
-  for _, scale in ipairs({ 0.5, 0.75, 1, 1.5, 2, 3 }) do
+  local lo = 16 / math.min(width, height)
+  local hi = math.min((max_width or 7680) / width, (max_height or 4320) / height)
+  -- Alternate powers of two with their 1.5x steps. Include a custom cap
+  -- even when it falls between two standard levels.
+  local scales, factor = {}, 0.5
+  while factor < hi do
+    scales[#scales + 1] = factor
+    if 1.5 * factor < hi then scales[#scales + 1] = 1.5 * factor end
+    factor = factor * 2
+  end
+  scales[#scales + 1] = hi
+  for _, scale in ipairs(scales) do
     scale = math.max(lo, math.min(scale, hi))
     local w, h = math.floor(width * scale + 0.5), math.floor(height * scale + 0.5)
     local last = levels[#levels]
@@ -115,12 +125,16 @@ function M.bind(s, video)
   add('r', '從頭播放', function() video.restart(b) end)
   add('<Esc>', '隱藏播放器', function() video.hide(b) end)
   add('q', '停止並關閉播放器', function() video.stop(b) end)
-  add('<lt>', '縮小畫面 10 個百分點', function() video.zoom(-10, b) end, '影片')
-  add('>', '放大畫面 10 個百分點', function() video.zoom(10, b) end, '影片')
+  local step, alpha = s.cfg.zoom.step, s.cfg.alpha_step
+  add('<lt>', ('縮小畫面 %d 個百分點'):format(step), function() video.zoom(-step, b) end, '影片')
+  add('>', ('放大畫面 %d 個百分點'):format(step), function() video.zoom(step, b) end, '影片')
   add('=', '還原為符合視窗大小', function() video.zoom(nil, b) end, '影片')
   add('J', '降低解碼解析度', function() video.quality(-1, b) end, '影片')
   add('K', '提高解碼解析度', function() video.quality(1, b) end, '影片')
   add('R', '還原初始解析度', function() video.quality(nil, b) end, '影片')
+  add('a', ('降低不透明度 %d 個百分點'):format(alpha), function() video.alpha(-alpha, b) end, '影片')
+  add('A', ('提高不透明度 %d 個百分點'):format(alpha), function() video.alpha(alpha, b) end, '影片')
+  add('0', '還原初始不透明度', function() video.alpha(nil, b) end, '影片')
   add('m', '切換靜音', function() video.mute(b) end, '音量')
   add('+', '音量增加 5 個百分點', function() video.volume(5, b) end, '音量')
   add('-', '音量減少 5 個百分點', function() video.volume(-5, b) end, '音量')

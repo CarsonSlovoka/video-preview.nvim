@@ -1,5 +1,5 @@
--- image2pipe has no packet boundaries. Walk chunk lengths, never search compressed
--- image bytes for the literal string "IEND". Offsets are one-based.
+-- Parse PNG chunk boundaries across arbitrarily fragmented image2pipe reads.
+-- Keep the original buffers and concatenate once per frame, even for 8K.
 local P = {}
 P.__index = P
 local signature = '\137PNG\r\n\26\n'
@@ -10,35 +10,59 @@ local function u32(s, i)
 end
 
 function P.new(limit)
-  return setmetatable({ bytes = '', next_chunk = 9, limit = limit }, P)
+  return setmetatable({ parts = {}, size = 0, header = '', skip = 0, limit = limit }, P)
+end
+
+function P:pending()
+  return self.size > 0 or self.rest ~= nil
 end
 
 -- Return at most one frame. A later call without data drains any remaining bytes.
 function P:take(data)
-  local s = data and (self.bytes .. data) or self.bytes
-  self.bytes = s
-  if #s < 8 then return end
-  assert(s:sub(1, 8) == signature, 'PNG 檔頭錯誤')
-  local i = self.next_chunk
-  while #s >= i + 7 do
-    local size = u32(s, i)
-    local kind = s:sub(i + 4, i + 7)
-    local last = i + size + 11 -- length, type, payload and CRC
-    assert(last <= self.limit, 'PNG 影格超過大小限制')
-    if i == 9 then
-      assert(kind == 'IHDR' and size == 13, '缺少 PNG IHDR')
-    end
-    if #s < last then return end
-    if kind == 'IEND' then
-      assert(size == 0, 'PNG IEND 長度錯誤')
-      local w, h = u32(s, 17), u32(s, 21)
-      assert(w > 0 and h > 0, 'PNG 尺寸錯誤')
-      self.bytes, self.next_chunk = s:sub(last + 1), 9
-      return { png = s:sub(1, last), width = w, height = h }
-    end
-    i = last + 1
-    self.next_chunk = i
+  if self.rest then
+    data, self.rest = data and (self.rest .. data) or self.rest, nil
   end
+  if not data or #data == 0 then return end
+  local i = 1
+  while i <= #data do
+    if self.skip > 0 then
+      -- Skip the payload and its CRC, including any embedded "IEND" text.
+      local n = math.min(self.skip, #data - i + 1)
+      i, self.skip = i + n, self.skip - n
+      if self.ending and self.skip == 0 then
+        self.parts[#self.parts + 1] = data:sub(1, i - 1)
+        local png = table.concat(self.parts)
+        local w, h = u32(png, 17), u32(png, 21)
+        assert(w > 0 and h > 0, 'PNG 尺寸錯誤')
+        self.parts, self.size, self.ending = {}, 0, nil
+        if i <= #data then self.rest = data:sub(i) end
+        return { png = png, width = w, height = h }
+      end
+    else
+      -- Only the 8-byte signature and chunk headers need to be contiguous.
+      local n = math.min(8 - #self.header, #data - i + 1)
+      self.header = self.header .. data:sub(i, i + n - 1)
+      i = i + n
+      if #self.header == 8 then
+        local offset = self.size + i - 1
+        if offset == 8 then
+          assert(self.header == signature, 'PNG 檔頭錯誤')
+        else
+          local length, kind = u32(self.header, 1), self.header:sub(5)
+          self.skip = length + 4
+          assert(offset + self.skip <= self.limit, 'PNG 影格超過大小限制')
+          if offset == 16 then assert(kind == 'IHDR' and length == 13, '缺少 PNG IHDR') end
+          if kind == 'IEND' then
+            assert(length == 0, 'PNG IEND 長度錯誤')
+            self.ending = true
+          end
+        end
+        self.header = ''
+      end
+    end
+  end
+  self.parts[#self.parts + 1] = data
+  self.size = self.size + #data
 end
 
 return P

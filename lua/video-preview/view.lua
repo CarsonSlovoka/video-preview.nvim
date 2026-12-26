@@ -88,7 +88,7 @@ local function draw(s, v, frame, top, rows, fresh)
   local ratio = frame.width / frame.height * s.cfg.cell_ratio
   local w = math.max(1, math.min(v.width, math.floor(rows * ratio + 0.5)))
   local h = math.max(1, math.min(rows, math.floor(v.width / ratio + 0.5)))
-  if s.kind == 'video' then
+  if s.kind == 'video' and s.zoom < 100 then
     w = math.max(1, math.floor(w * s.zoom / 100 + 0.5))
     h = math.max(1, math.floor(h * s.zoom / 100 + 0.5))
   end
@@ -117,7 +117,7 @@ function M.status(s)
   local state = s.kind == 'loading' and '讀取中' or s.ended and '結束' or s.paused and '暫停' or '播放'
   local text = ('%s  %s / %s'):format(state, player.clock(s.pos), player.clock(s.duration))
   if s.kind == 'video' then
-    text = text .. ('  %d%%  %d×%d'):format(s.zoom, s.cfg.width, s.cfg.height)
+    text = text .. ('  %d%%  %d×%d  α%d%%'):format(s.zoom, s.cfg.width, s.cfg.height, s.alpha)
   end
   if s.audio then
     local sound = s.muted and '靜音' or ('音量 %d%%'):format(s.volume)

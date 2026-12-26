@@ -35,6 +35,11 @@ local defaults = {
   fps = 15,
   width = 640,
   height = 360,
+  max_width = 7680,
+  max_height = 4320,
+  zoom = { min = 5, max = 400, step = 10, initial = 100 },
+  alpha = 100,
+  alpha_step = 10,
   seek = 5,
   cell_ratio = 2,
   check_terminal = true,
@@ -62,6 +67,10 @@ function M.setup(opts)
   for k in pairs(opts.audio or {}) do
     assert(defaults.audio[k] ~= nil, 'video-preview 未知音訊設定 ' .. tostring(k))
   end
+  if opts.zoom ~= nil then vim.validate('zoom', opts.zoom, 'table') end
+  for k in pairs(opts.zoom or {}) do
+    assert(defaults.zoom[k] ~= nil, 'video-preview 未知縮放設定 ' .. tostring(k))
+  end
   local cfg = vim.tbl_deep_extend('force', defaults, opts)
   assert(modes[cfg.display], 'display 須為 buffer、split、vsplit、tab 或 float')
   assert(cfg.lifecycle == 'window' or cfg.lifecycle == 'buffer', 'lifecycle 須為 window 或 buffer')
@@ -80,14 +89,23 @@ function M.setup(opts)
     and a.volume % 1 == 0, '音量須為 0 至 100 的整數')
   assert(type(a.delay) == 'number' and math.abs(a.delay) <= 5000
     and a.delay % 1 == 0, '偏移須為正負 5000 毫秒內的整數')
-  local function check(key, lo, hi, integer)
-    local x = cfg[key]
+  local function check(key, lo, hi, integer, group)
+    local x = (group or cfg)[key]
     assert(type(x) == 'number' and x >= lo and x <= hi and (not integer or x % 1 == 0),
       ('video-preview %s 設定值不合法'):format(key))
   end
   check('fps', 1, 60, true)
-  check('width', 16, 3840, true)
-  check('height', 16, 3840, true)
+  check('max_width', 16, 7680, true)
+  check('max_height', 16, 7680, true)
+  assert(math.min(cfg.max_width, cfg.max_height) <= 4320, '8K 上限為 7680×4320 或 4320×7680')
+  check('width', 16, cfg.max_width, true)
+  check('height', 16, cfg.max_height, true)
+  check('min', 1, 100, true, cfg.zoom)
+  check('max', 100, 400, true, cfg.zoom)
+  check('initial', cfg.zoom.min, cfg.zoom.max, true, cfg.zoom)
+  check('step', 1, 400, true, cfg.zoom)
+  check('alpha', 0, 100, true)
+  check('alpha_step', 1, 100, true)
   check('seek', 0.01, 86400)
   check('cell_ratio', 0.25, 8)
   vim.validate('ffmpeg', cfg.ffmpeg, 'string')
@@ -257,7 +275,8 @@ local function play(s, at, paused, keep_audio, final)
     return idle(s)
   end
   view.status(s)
-  s.cancel = decoder.start(s.path, s.cfg, target, paused, function(frame, timestamp)
+  local opts = vim.tbl_extend('force', s.cfg, { crop_zoom = math.max(100, s.zoom), alpha = s.alpha })
+  s.cancel = decoder.start(s.path, opts, target, paused, function(frame, timestamp)
     if s.closed or serial ~= s.serial then return end
     view.show(s, frame)
     s.pos, s.last = final and s.duration or timestamp, timestamp
@@ -371,13 +390,41 @@ function M.seek_to(value, buf)
   return true
 end
 
+-- Keep the audio clock running. A hidden audio-only background session
+-- decodes the new image on return, even if it was paused on the last frame.
+local function refresh_video(s)
+  s.frame = nil
+  if not s.idle then play(s, s.pos, s.paused, true, s.ended) end
+end
+
+local function percent(current, delta, initial, lo, hi)
+  if delta == nil then return initial end
+  assert(type(delta) == 'number' and delta % 1 == 0, '請指定整數百分點')
+  return math.max(lo, math.min(hi, current + delta))
+end
+
 function M.zoom(delta, buf)
   local s = resolve(buf)
   if not s or s.kind ~= 'video' then return end
-  if delta ~= nil then assert(type(delta) == 'number' and delta % 1 == 0, '請指定整數百分點') end
-  s.zoom = delta and math.max(20, math.min(100, s.zoom + delta)) or 100
-  view.layout(s)
+  local z, old = s.cfg.zoom, s.zoom
+  s.zoom = percent(old, delta, 100, z.min, z.max)
+  if old ~= s.zoom then
+    if math.max(old, s.zoom) > 100 then
+      refresh_video(s)
+    else
+      view.layout(s)
+    end
+  end
   return s.zoom
+end
+
+function M.alpha(delta, buf)
+  local s = resolve(buf)
+  if not s or s.kind ~= 'video' then return end
+  local old = s.alpha
+  s.alpha = percent(old, delta, s.cfg.alpha, 0, 100)
+  if old ~= s.alpha then refresh_video(s) end
+  return s.alpha
 end
 
 function M.quality(delta, buf)
@@ -388,14 +435,7 @@ function M.quality(delta, buf)
   if s.level ~= level then
     local size = s.levels[level]
     s.level, s.cfg.width, s.cfg.height = level, size.width, size.height
-    if s.idle then
-      -- Decode at the new resolution only when a view reappears.
-      s.frame = nil
-    else
-      -- Keep mpv running through the decoder switch. For a paused video
-      -- request one PNG at the same position, including the final frame.
-      play(s, s.pos, s.paused, true, s.ended)
-    end
+    refresh_video(s)
   end
   return s.cfg.width, s.cfg.height
 end
@@ -458,6 +498,7 @@ function M.status(buf)
     artist = s.tags.artist,
     album = s.tags.album,
     cover = cover,
+    alpha = s.kind == 'video' and s.alpha or nil,
     zoom = s.kind == 'video' and s.zoom or nil,
     width = s.kind == 'video' and s.cfg.width or nil,
     height = s.kind == 'video' and s.cfg.height or nil,
@@ -673,7 +714,7 @@ function M.open(path, opts)
   local display = opts.display or config.display
   assert(modes[display], '不支援的顯示方式')
   local buf = api.nvim_create_buf(true, true)
-  local levels, base = controls.resolutions(config.width, config.height)
+  local levels, base = controls.resolutions(config.width, config.height, config.max_width, config.max_height)
   local s = {
     buf = buf,
     display = display,
@@ -681,7 +722,8 @@ function M.open(path, opts)
     creating = true,
     path = path,
     name = vim.fs.basename(path):gsub('%c', ' '),
-    zoom = 100,
+    zoom = config.zoom.initial,
+    alpha = config.alpha,
     levels = levels,
     base_level = base,
     level = base,

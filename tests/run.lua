@@ -14,15 +14,32 @@ end
 local fake = '\137PNG\r\n\26\n' .. chunk('IHDR', u32(2) .. u32(3) .. '12345')
     .. chunk('IDAT', 'abc\0IEND\0') .. chunk('IEND', '')
 local p = P.new(256)
-for i = 1, #fake - 1 do assert(not p:take(fake:sub(i, i))) end
+for i = 1, #fake - 1 do assert(not p:take(fake:sub(i, i)) and p:pending()) end
 local one = p:take(fake:sub(-1) .. fake)
 assert(one.png == fake and one.width == 2 and one.height == 3)
-assert(p:take().png == fake and not p:take())
+assert(p:pending() and p:take().png == fake and not p:take() and not p:pending())
 assert(not pcall(p.take, p, 'notapng!'))
 assert(not pcall(P.take, P.new(32), fake))
 print('PASS PNG boundaries, split reads, embedded IEND, limits')
 
 local m = require('video-preview')
+local controls = require('video-preview.controls')
+local levels, base = controls.resolutions(640, 360)
+assert(levels[base].width == 640 and #levels == 10)
+assert(levels[#levels].width == 7680 and levels[#levels].height == 4320)
+local capped = controls.resolutions(640, 360, 1600, 1000)
+assert(capped[#capped].width == 1600 and capped[#capped].height == 900)
+local portrait, start = controls.resolutions(4320, 7680, 4320, 7680)
+assert(start == #portrait and portrait[start].height == 7680)
+m.setup({ zoom = { initial = 125, step = 5 }, alpha = 0, width = 7680, height = 4320 })
+for _, bad in ipairs({
+  { zoom = { min = 0 } }, { zoom = { max = 401 } }, { zoom = { step = 0 } },
+  { zoom = { initial = 401 } }, { zoom = { unexpected = true } }, { alpha = -1 },
+  { alpha = 101 }, { alpha_step = 0 }, { max_width = 7681 }, { max_height = 4321 },
+  { width = 1920, max_width = 1280 },
+}) do assert(not pcall(m.setup, bad)) end
+m.setup()
+print('PASS zoom, alpha, resolution limits and custom levels')
 assert(not pcall(m.setup, { fps = 0 }))
 assert(not pcall(m.setup, { cell_ratio = -1 }))
 assert(vim.fn.exists(':VideoPreview') == 2 and vim.fn.exists(':VideoPreviewStop') == 2)

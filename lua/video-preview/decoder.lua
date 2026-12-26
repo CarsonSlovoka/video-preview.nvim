@@ -4,15 +4,28 @@ local M = {}
 
 local environment = require('video-preview.media').environment
 
-local function args(path, cfg, position, single)
+function M.args(path, cfg, position, single)
   local scale = ('scale=%d:%d:force_original_aspect_ratio=decrease:flags=bilinear,setsar=1')
       :format(cfg.width, cfg.height)
-  local filters = single and scale or ('fps=%d:start_time=0:eof_action=pass,'):format(cfg.fps) .. scale
+  local filters = {}
+  if not single then filters[#filters + 1] = ('fps=%d:start_time=0:eof_action=pass'):format(cfg.fps) end
+  -- Crop the source first so zoom never allocates an oversized destination.
+  local zoom = cfg.crop_zoom or 100
+  if zoom > 100 then
+    filters[#filters + 1] = ("crop=w='max(1,round(iw*100/%d))':h='max(1,round(ih*100/%d))':exact=1")
+        :format(zoom, zoom)
+  end
+  filters[#filters + 1] = scale
+  local fmt = 'rgb24'
+  if (cfg.alpha or 100) < 100 then
+    fmt = 'rgba'
+    filters[#filters + 1] = ('format=rgba,colorchannelmixer=aa=0.%02d'):format(cfg.alpha)
+  end
   local a = {
     '-nostdin', '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'file',
     '-threads', '2', '-ss', ('%.6f'):format(position):gsub(',', '.'), '-i', path,
-    '-map', '0:V:0', '-an', '-sn', '-dn', '-filter_threads', '1', '-vf', filters,
-    '-c:v', 'png', '-threads', '1', '-pix_fmt', 'rgb24', '-compression_level', '2',
+    '-map', '0:V:0', '-an', '-sn', '-dn', '-filter_threads', '1', '-vf', table.concat(filters, ','),
+    '-c:v', 'png', '-threads', '1', '-pix_fmt', fmt, '-compression_level', '2',
   }
   if single then vim.list_extend(a, { '-frames:v', '1' }) end
   return vim.list_extend(a, { '-f', 'image2pipe', 'pipe:1' })
@@ -27,7 +40,7 @@ end
 function M.start(path, cfg, position, single, on_frame, on_end, clock)
   local out, err = assert(uv.new_pipe(false)), assert(uv.new_pipe(false))
   local timer = assert(uv.new_timer())
-  local parser = PNG.new(4 * cfg.width * cfg.height + 65536)
+  local parser = PNG.new(math.ceil(4.1 * cfg.width * cfg.height) + 65536)
   local proc, status, eof, stopped
   local errors, count, deadline = '', 0, nil
   local interval = 1e9 / cfg.fps
@@ -54,7 +67,7 @@ function M.start(path, cfg, position, single, on_frame, on_end, clock)
     if not status or not eof or not err:is_closing() then return end
     if status ~= 0 then
       finish(errors ~= '' and errors or 'FFmpeg 解碼失敗')
-    elseif #parser.bytes > 0 then
+    elseif parser:pending() then
       finish('FFmpeg 傳回不完整的 PNG')
     elseif clock and count > 0 then
       -- The last PNG marks the start of the last frame, not its end.
@@ -119,7 +132,7 @@ function M.start(path, cfg, position, single, on_frame, on_end, clock)
   for k, v in pairs(environment()) do env[#env + 1] = k .. '=' .. v end
   local spawn_error
   proc, spawn_error = uv.spawn(cfg.ffmpeg, {
-    args = args(path, cfg, position, single), stdio = { nil, out, err }, env = env,
+    args = M.args(path, cfg, position, single), stdio = { nil, out, err }, env = env,
   }, function(code, signal)
     close(proc)
     status = signal ~= 0 and -signal or code
