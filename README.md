@@ -78,6 +78,24 @@ unzip video-preview.nvim.zip -d "$dest"
 :lua print(vim.fn.stdpath('data') .. '/site/pack/local/start')
 ```
 
+## 環境檢查
+
+安裝後可直接執行，不需要先呼叫 `setup()`
+
+```vim
+:checkhealth video-preview
+```
+
+執行完整的 `:checkhealth` 也會包含 `video-preview`。檢查會沿用目前的 `ffmpeg`、`ffprobe` 和 `audio.mpv` 路徑，查詢版本時不會開啟媒體檔案或播放聲音
+
+| 檢查項目 | 如何解讀 |
+| --- | --- |
+| Neovim | 所有播放模式都需要 0.13 以上 |
+| FFmpeg、`vim.ui.img` | 顯示影片及封面需要這兩項。只有文字介面的 `:AudioPreview` 可省略 |
+| Kitty 圖形協定 | 設定 `check_terminal = false` 或在無 UI 環境執行時會略過探測，請在實際播放的終端機確認 |
+| ffprobe | 缺少時無法自動辨識純音訊，請用 `:AudioPreview`。若設定 `ffprobe = false`，只會顯示停用訊息 |
+| mpv、`vim.uv.socketpair` | 音訊播放需要 mpv 0.40 以上及 Unix socket。若只看無聲影片，可忽略音訊警告 |
+
 ## 播放指令
 
 - `:VideoPreview`　自動判斷媒體類型，純音訊直接播放，影片依照 audio.enabled 設定
@@ -569,7 +587,13 @@ vim.ui.img 仍是實驗性 API，升級 Neovim 後可用 `:help vim.ui.img` 查�
 
 ## 測試
 
-在插件根目錄執行，依序測試 PNG 解析、無聲影片、有聲影片與純音訊播放器
+在插件根目錄執行。環境檢查測試會模擬外部工具和終端機回應，不需要影音檔案
+
+```sh
+nvim --clean -i NONE -l tests/health.lua
+```
+
+以下指令測試 PNG 解析、影像處理、無聲影片、有聲影片與純音訊播放器
 
 請選用長度超過 7 秒的本機檔案
 

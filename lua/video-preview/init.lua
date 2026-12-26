@@ -56,6 +56,11 @@ local defaults = {
 }
 local config = defaults
 
+-- Health checks must see the effective options without resetting setup().
+function M._get_config()
+  return vim.deepcopy(config)
+end
+
 function M.setup(opts)
   opts = opts or {}
   for k in pairs(opts) do
