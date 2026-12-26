@@ -27,31 +27,17 @@ local function touch(s)
 end
 
 local defaults = {
-  display = 'buffer',
-  lifecycle = 'window',
+  display = 'buffer', lifecycle = 'window',
   background = { video = 'audio', audio = 'continue' },
-  ffmpeg = 'ffmpeg',
-  ffprobe = 'ffprobe',
-  fps = 15,
-  width = 640,
-  height = 360,
-  max_width = 7680,
-  max_height = 4320,
+  ffmpeg = 'ffmpeg', ffprobe = 'ffprobe', fps = 15, width = 640, height = 360,
+  max_width = 7680, max_height = 4320,
   zoom = { min = 5, max = 400, step = 10, initial = 100 },
-  alpha = 100,
-  alpha_step = 10,
-  seek = 5,
-  cell_ratio = 2,
-  check_terminal = true,
+  alpha = 100, alpha_step = 10,
+  seek = 5, cell_ratio = 2, check_terminal = true,
   audio = {
-    enabled = false,
-    backend = 'mpv',
-    mpv = 'mpv',
-    volume = 80,
-    muted = false,
-    delay = 0,
-    fallback = true,
-    cover = true,
+    enabled = false, backend = 'mpv', mpv = 'mpv', volume = 80,
+    volume_min = 0, volume_max = 100, volume_step = 5,
+    muted = false, delay = 0, fallback = true, cover = true,
   },
 }
 local config = defaults
@@ -90,8 +76,6 @@ function M.setup(opts)
     vim.validate('audio.' .. key, a[key], 'boolean')
   end
   vim.validate('audio.mpv', a.mpv, 'string')
-  assert(type(a.volume) == 'number' and a.volume >= 0 and a.volume <= 100
-    and a.volume % 1 == 0, '音量須為 0 至 100 的整數')
   assert(type(a.delay) == 'number' and math.abs(a.delay) <= 5000
     and a.delay % 1 == 0, '偏移須為正負 5000 毫秒內的整數')
   local function check(key, lo, hi, integer, group)
@@ -99,6 +83,15 @@ function M.setup(opts)
     assert(type(x) == 'number' and x >= lo and x <= hi and (not integer or x % 1 == 0),
       ('video-preview %s 設定值不合法'):format(key))
   end
+  check('volume_min', 0, 999, true, a)
+  check('volume_max', 1, 1000, true, a)
+  assert(a.volume_min < a.volume_max, 'audio.volume_min 須小於 audio.volume_max')
+  check('volume_step', 1, 1000, true, a)
+  -- A custom range may exclude the default initial volume.
+  if not opts.audio or opts.audio.volume == nil then
+    a.volume = math.max(a.volume_min, math.min(a.volume_max, a.volume))
+  end
+  check('volume', a.volume_min, a.volume_max, true, a)
   check('fps', 1, 60, true)
   check('max_width', 16, 7680, true)
   check('max_height', 16, 7680, true)
@@ -139,11 +132,8 @@ local function close(s, deferred)
   if s.probe then s.probe:close() end
   if s.cover_job then s.cover_job:close() end
   if s.tick then s.tick:close() end
-  if deferred then
-    vim.schedule(function() controls.close_help(s) end)
-  else
-    controls.close_help(s)
-  end
+  if deferred then vim.schedule(function() controls.close_help(s) end)
+  else controls.close_help(s) end
   view.destroy(s, deferred)
 end
 
@@ -189,11 +179,8 @@ end
 local function advance(s)
   if not s.idle or s.paused then return end
   local at
-  if s.audio then
-    at = s.audio:clock()
-  else
-    at = s.anchor_pos + (uv.hrtime() - s.anchor_time) / 1e9
-  end
+  if s.audio then at = s.audio:clock()
+  else at = s.anchor_pos + (uv.hrtime() - s.anchor_time) / 1e9 end
   if not at then return end
   s.pos = math.max(0, at)
   if s.duration and s.pos >= s.duration then
@@ -342,11 +329,8 @@ local function audio_error(s, reason)
     close(s)
     return warn(reason)
   end
-  if s.ended or s.paused then
-    view.status(s)
-  else
-    play(s, s.pos, false)
-  end
+  if s.ended or s.paused then view.status(s)
+  else play(s, s.pos, false) end
   return true
 end
 
@@ -414,11 +398,8 @@ function M.zoom(delta, buf)
   local z, old = s.cfg.zoom, s.zoom
   s.zoom = percent(old, delta, 100, z.min, z.max)
   if old ~= s.zoom then
-    if math.max(old, s.zoom) > 100 then
-      refresh_video(s)
-    else
-      view.layout(s)
-    end
+    if math.max(old, s.zoom) > 100 then refresh_video(s)
+    else view.layout(s) end
   end
   return s.zoom
 end
@@ -465,7 +446,8 @@ function M.volume(delta, buf)
   local s = resolve(buf)
   if not s or not s.audio then return end
   assert(type(delta) == 'number' and delta % 1 == 0, '音量增減須為整數')
-  s.volume = math.max(0, math.min(100, s.volume + delta))
+  local a = s.cfg.audio
+  s.volume = math.max(a.volume_min, math.min(a.volume_max, s.volume + delta))
   s.audio:set('volume', s.volume)
   view.status(s)
 end
@@ -491,35 +473,22 @@ function M.status(buf)
   end
   table.sort(wins)
   return {
-    wins = wins,
-    decoding = s.cancel ~= nil,
-    display = s.display,
-    lifecycle = s.cfg.lifecycle,
-    path = s.path,
-    position = s.pos,
-    duration = s.duration,
-    kind = s.kind,
-    title = s.tags.title or s.name,
-    artist = s.tags.artist,
-    album = s.tags.album,
+    wins = wins, decoding = s.cancel ~= nil, display = s.display, lifecycle = s.cfg.lifecycle,
+    path = s.path, position = s.pos, duration = s.duration, kind = s.kind,
+    title = s.tags.title or s.name, artist = s.tags.artist, album = s.tags.album,
     cover = cover,
     alpha = s.kind == 'video' and s.alpha or nil,
     zoom = s.kind == 'video' and s.zoom or nil,
     width = s.kind == 'video' and s.cfg.width or nil,
     height = s.kind == 'video' and s.cfg.height or nil,
     hidden = s.hidden,
-    paused = s.paused,
-    ended = s.ended,
-    win = s.win,
-    buf = s.buf,
+    paused = s.paused, ended = s.ended, win = s.win, buf = s.buf,
     audio = {
-      enabled = s.audio ~= nil,
-      ready = s.audio ~= nil and s.audio.loaded == true,
-      muted = s.muted,
-      volume = s.volume,
-      delay = s.delay,
-      pts = s.audio and s.audio.pts or nil,
-      error = s.audio_error,
+      enabled = s.audio ~= nil, ready = s.audio ~= nil and s.audio.loaded == true,
+      muted = s.muted, volume = s.volume, delay = s.delay,
+      volume_min = s.cfg.audio.volume_min, volume_max = s.cfg.audio.volume_max,
+      volume_step = s.cfg.audio.volume_step,
+      pts = s.audio and s.audio.pts or nil, error = s.audio_error,
     },
   }
 end
@@ -569,11 +538,8 @@ local function begin(s, info)
     if not supported then return fail('影片需要支援 Kitty 圖形協定的終端機') end
   end
   s.kind = solo and 'audio' or 'video'
-  if solo then
-    s.duration = info.audio_duration or info.duration
-  else
-    s.duration = info.video_duration or info.duration
-  end
+  if solo then s.duration = info.audio_duration or info.duration
+  else s.duration = info.video_duration or info.duration end
   if solo then s.delay = 0 end
   if s.hidden and s.cfg.background[s.kind] == 'pause' and not s.paused then
     s.auto_paused, s.paused = true, true
@@ -651,8 +617,7 @@ end
 local group = api.nvim_create_augroup('VideoPreviewBuffers', { clear = true })
 api.nvim_create_autocmd({ 'BufEnter', 'WinEnter', 'BufWinEnter', 'BufWinLeave',
   'WinResized', 'WinScrolled', 'TabEnter', 'TabClosed', 'WinNew', 'VimResized' }, {
-  group = group,
-  callback = function(e)
+  group = group, callback = function(e)
     if not next(players) then return end
     if e.event == 'VimResized' then resizing = true end
     if e.event == 'WinEnter' or e.event == 'BufEnter' then
@@ -663,18 +628,14 @@ api.nvim_create_autocmd({ 'BufEnter', 'WinEnter', 'BufWinEnter', 'BufWinLeave',
   end,
 })
 api.nvim_create_autocmd('WinClosed', {
-  group = group,
-  callback = function(e)
+  group = group, callback = function(e)
     local win = tonumber(e.match)
     if not api.nvim_win_is_valid(win) then return end
     local s = players[api.nvim_win_get_buf(win)]
     if s and not s.hiding and s.cfg.lifecycle == 'window' then
       local last = true
       for _, other in ipairs(vim.fn.win_findbuf(s.buf)) do
-        if other ~= win then
-          last = false
-          break
-        end
+        if other ~= win then last = false break end
       end
       if last then close(s, true) end
     end
@@ -682,15 +643,13 @@ api.nvim_create_autocmd('WinClosed', {
   end,
 })
 api.nvim_create_autocmd({ 'BufUnload', 'BufDelete', 'BufWipeout' }, {
-  group = group,
-  callback = function(e)
+  group = group, callback = function(e)
     local s = players[e.buf]
     if s and not s.creating then close(s, true) end
   end,
 })
 api.nvim_create_autocmd('VimLeavePre', {
-  group = group,
-  callback = function()
+  group = group, callback = function()
     for _, s in ipairs(vim.tbl_values(players)) do close(s, true) end
   end,
 })
@@ -703,9 +662,7 @@ function M.open(path, opts)
   if opts.audio_only ~= nil then vim.validate('audio_only', opts.audio_only, 'boolean') end
   if vim.fn.has('nvim-0.13') == 0 then return warn('需要 Neovim 0.13 以上') end
   if (opts.audio_only or (sound and not config.audio.fallback))
-      and vim.fn.executable(config.audio.mpv) ~= 1 then
-    return warn('找不到 mpv')
-  end
+      and vim.fn.executable(config.audio.mpv) ~= 1 then return warn('找不到 mpv') end
   if not path or path == '' then
     local here = resolve(0)
     path = here and here.path or api.nvim_buf_get_name(0)
@@ -721,31 +678,12 @@ function M.open(path, opts)
   local buf = api.nvim_create_buf(true, true)
   local levels, base = controls.resolutions(config.width, config.height, config.max_width, config.max_height)
   local s = {
-    buf = buf,
-    display = display,
-    views = {},
-    creating = true,
-    path = path,
-    name = vim.fs.basename(path):gsub('%c', ' '),
-    zoom = config.zoom.initial,
-    alpha = config.alpha,
-    levels = levels,
-    base_level = base,
-    level = base,
-    pos = 0,
-    cfg = vim.deepcopy(config),
-    serial = 0,
-    kind = 'loading',
-    tags = {},
-    hidden = false,
-    paused = false,
-    ended = false,
-    sound = sound,
-    override = opts.audio,
-    force_audio = opts.audio_only,
-    muted = config.audio.muted,
-    volume = config.audio.volume,
-    delay = config.audio.delay,
+    buf = buf, display = display, views = {}, creating = true,
+    path = path, name = vim.fs.basename(path):gsub('%c', ' '),
+    zoom = config.zoom.initial, alpha = config.alpha, levels = levels, base_level = base, level = base,
+    pos = 0, cfg = vim.deepcopy(config), serial = 0, kind = 'loading', tags = {}, hidden = false,
+    paused = false, ended = false, sound = sound, override = opts.audio, force_audio = opts.audio_only,
+    muted = config.audio.muted, volume = config.audio.volume, delay = config.audio.delay,
   }
   players[buf] = s
   touch(s)

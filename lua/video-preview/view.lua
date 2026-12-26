@@ -9,16 +9,11 @@ local function geometry(s)
   local h = math.max(1, math.min(vim.o.lines - vim.o.cmdheight - 4, math.floor(vim.o.lines * 0.8)))
   if music then w, h = math.min(w, 72), math.min(h, s.art and 25 or 10) end
   return {
-    relative = 'editor',
-    width = w,
-    height = h,
-    border = 'rounded',
+    relative = 'editor', width = w, height = h, border = 'rounded',
     row = math.max(0, math.floor((vim.o.lines - vim.o.cmdheight - h - 2) / 2)),
     col = math.max(0, math.floor((vim.o.columns - w - 2) / 2)),
-    title = ' ' .. s.name .. ' ',
-    title_pos = 'center',
-    footer = ' Space 暫停/繼續  t 跳轉  ? 快捷鍵  Esc 隱藏  q 關閉 ',
-    footer_pos = 'center',
+    title = ' ' .. s.name .. ' ', title_pos = 'center',
+    footer = ' Space 暫停/繼續  t 跳轉  ? 快捷鍵  Esc 隱藏  q 關閉 ', footer_pos = 'center',
   }
 end
 
@@ -95,9 +90,7 @@ local function draw(s, v, frame, top, rows, fresh)
   local box = {
     row = v.row + top + math.floor((rows - h) / 2),
     col = v.col + math.floor((v.width - w) / 2),
-    width = w,
-    height = h,
-    zindex = v.z,
+    width = w, height = h, zindex = v.z,
   }
   if not fresh and v.id and vim.deep_equal(v.box, box) then return end
   local old = v.id
@@ -178,10 +171,7 @@ end
 
 function M.sync(s, visible, transition, force)
   for win, v in pairs(s.views) do
-    if visible[win] == nil then
-      clear(v)
-      s.views[win] = nil
-    end
+    if visible[win] == nil then clear(v) s.views[win] = nil end
   end
   for win, covered in pairs(visible) do
     s.views[win] = s.views[win] or {}
@@ -214,7 +204,7 @@ function M.destroy(s, deferred)
     -- :bd can reset buftype and leave the old URI unlisted. Remove only
     -- this player's entry and never a buffer repurposed by another plugin.
     if api.nvim_buf_is_valid(s.buf) and (api.nvim_buf_get_name(s.buf) == s.uri
-          or (s.creating and vim.bo[s.buf].buftype == 'nofile')) then
+        or (s.creating and vim.bo[s.buf].buftype == 'nofile')) then
       pcall(api.nvim_buf_delete, s.buf, { force = true })
     end
   end

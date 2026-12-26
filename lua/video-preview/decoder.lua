@@ -6,14 +6,14 @@ local environment = require('video-preview.media').environment
 
 function M.args(path, cfg, position, single)
   local scale = ('scale=%d:%d:force_original_aspect_ratio=decrease:flags=bilinear,setsar=1')
-      :format(cfg.width, cfg.height)
+    :format(cfg.width, cfg.height)
   local filters = {}
   if not single then filters[#filters + 1] = ('fps=%d:start_time=0:eof_action=pass'):format(cfg.fps) end
   -- Crop the source first so zoom never allocates an oversized destination.
   local zoom = cfg.crop_zoom or 100
   if zoom > 100 then
     filters[#filters + 1] = ("crop=w='max(1,round(iw*100/%d))':h='max(1,round(ih*100/%d))':exact=1")
-        :format(zoom, zoom)
+      :format(zoom, zoom)
   end
   filters[#filters + 1] = scale
   local fmt = 'rgb24'

@@ -86,18 +86,11 @@ local function help(s, actions)
   api.nvim_buf_set_lines(b, 0, -1, false, lines)
   bo.modifiable = false
   local win = api.nvim_open_win(b, true, {
-    relative = 'editor',
-    style = 'minimal',
-    border = 'rounded',
-    zindex = 100,
-    width = width,
-    height = height,
+    relative = 'editor', style = 'minimal', border = 'rounded', zindex = 100,
+    width = width, height = height,
     row = math.max(0, math.floor((vim.o.lines - vim.o.cmdheight - height - 2) / 2)),
     col = math.max(0, math.floor((vim.o.columns - width - 2) / 2)),
-    title = ' 快捷鍵 ',
-    title_pos = 'center',
-    footer = ' j/k 捲動  ? / Esc / q 關閉 ',
-    footer_pos = 'center',
+    title = ' 快捷鍵 ', title_pos = 'center', footer = ' j/k 捲動  ? / Esc / q 關閉 ', footer_pos = 'center',
   })
   s.help = win
   vim.wo[win][0].signcolumn = 'no'
@@ -136,8 +129,11 @@ function M.bind(s, video)
   add('A', ('提高不透明度 %d 個百分點'):format(alpha), function() video.alpha(alpha, b) end, '影片')
   add('0', '還原初始不透明度', function() video.alpha(nil, b) end, '影片')
   add('m', '切換靜音', function() video.mute(b) end, '音量')
-  add('+', '音量增加 5 個百分點', function() video.volume(5, b) end, '音量')
-  add('-', '音量減少 5 個百分點', function() video.volume(-5, b) end, '音量')
+  local a = s.cfg.audio
+  add('+', ('音量增加 %d 個百分點（最高 %d%%）'):format(a.volume_step, a.volume_max),
+    function() video.volume(a.volume_step, b) end, '音量')
+  add('-', ('音量減少 %d 個百分點（最低 %d%%）'):format(a.volume_step, a.volume_min),
+    function() video.volume(-a.volume_step, b) end, '音量')
   add('[', '聲音提前 50 毫秒', function() video.offset(-50, b) end, '影音同步')
   add(']', '聲音延後 50 毫秒', function() video.offset(50, b) end, '影音同步')
   add('<Bslash>', '重設影音偏移', function() video.offset(nil, b) end, '影音同步')

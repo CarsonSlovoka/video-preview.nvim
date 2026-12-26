@@ -75,13 +75,11 @@ end
 local function cmd(name, file)
   vim.cmd(name .. ' ' .. vim.fn.fnameescape(file))
 end
-local mixed = media.describe({
-  streams = {
-    { index = 0, codec_type = 'audio' },
-    { index = 1, codec_type = 'video', disposition = { attached_pic = 1 } },
-    { index = 2, codec_type = 'video' },
-  }
-})
+local mixed = media.describe({ streams = {
+  { index = 0, codec_type = 'audio' },
+  { index = 1, codec_type = 'video', disposition = { attached_pic = 1 } },
+  { index = 2, codec_type = 'video' },
+}})
 assert(mixed.video and mixed.audio and mixed.cover == 1)
 assert(media.tags({ TITLE = '  歌名\n測試  ' }).title == '歌名 測試')
 m.setup({ check_terminal = false })
@@ -173,9 +171,24 @@ assert(m.open(tagged))
 wait(active, 'cover disabled')
 assert(not m.status().cover and n == covers)
 finish()
-m.setup({ ffprobe = false, ffmpeg = 'missing-ffmpeg' })
+m.setup({ ffprobe = false, ffmpeg = 'missing-ffmpeg',
+  audio = { volume_min = 10, volume_max = 55, volume_step = 3 } })
 cmd('AudioPreview', plain)
 wait(function(x) return active(x) and x.duration end, 'mpv only')
+local a = m.status().audio
+assert(a.volume == 55 and a.volume_min == 10 and a.volume_max == 55 and a.volume_step == 3)
+m.setup() -- The existing player must keep its own options.
+press('?')
+local guide = table.concat(api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+assert(guide:find('增加 3 個百分點（最高 55%）', 1, true))
+assert(guide:find('減少 3 個百分點（最低 10%）', 1, true))
+press('?')
+press('-')
+assert(m.status().audio.volume == 52)
+m.volume(2)
+assert(m.status().audio.volume == 54)
+press('+')
+assert(m.status().audio.volume == 55)
 finish()
 print('PASS plain audio, no graphical terminal, disabled artwork and mpv alone')
 

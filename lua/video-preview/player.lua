@@ -18,11 +18,8 @@ function M.fit(text, max)
   local lo, hi = 0, vim.fn.strchars(text)
   while lo < hi do
     local mid = math.ceil((lo + hi) / 2)
-    if width(vim.fn.strcharpart(text, 0, mid) .. '…') <= max then
-      lo = mid
-    else
-      hi = mid - 1
-    end
+    if width(vim.fn.strcharpart(text, 0, mid) .. '…') <= max then lo = mid
+    else hi = mid - 1 end
   end
   return max >= width('…') and vim.fn.strcharpart(text, 0, lo) .. '…' or ''
 end
@@ -71,7 +68,7 @@ function M.render(s, w, h, art)
     center(top + 1, #details > 0 and table.concat(details, '  ·  ') or s.details or '', 'Comment')
   end
   local state = s.ended and '已結束' or s.paused and '已暫停'
-      or (s.audio and s.audio.loaded) and '播放中' or '準備中'
+    or (s.audio and s.audio.loaded) and '播放中' or '準備中'
   local vol = s.muted and '靜音' or ('音量 %d%%'):format(s.volume)
   local ratio = s.duration and math.min(1, math.max(0, s.pos / s.duration))
   local percent = ratio and ('   %d%%'):format(math.floor(100 * ratio)) or ''

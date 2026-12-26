@@ -67,10 +67,7 @@ local function help(close)
 end
 local function jump(value)
   local called
-  vim.ui.input = function(_, callback)
-    called = true
-    callback(value)
-  end
+  vim.ui.input = function(_, callback) called = true callback(value) end
   key('t')
   assert(called)
 end

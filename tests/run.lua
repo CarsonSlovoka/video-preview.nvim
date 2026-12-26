@@ -12,7 +12,7 @@ local function chunk(kind, data)
   return u32(#data) .. kind .. data .. 'CRC!'
 end
 local fake = '\137PNG\r\n\26\n' .. chunk('IHDR', u32(2) .. u32(3) .. '12345')
-    .. chunk('IDAT', 'abc\0IEND\0') .. chunk('IEND', '')
+  .. chunk('IDAT', 'abc\0IEND\0') .. chunk('IEND', '')
 local p = P.new(256)
 for i = 1, #fake - 1 do assert(not p:take(fake:sub(i, i)) and p:pending()) end
 local one = p:take(fake:sub(-1) .. fake)
@@ -40,6 +40,20 @@ for _, bad in ipairs({
 }) do assert(not pcall(m.setup, bad)) end
 m.setup()
 print('PASS zoom, alpha, resolution limits and custom levels')
+for _, bad in ipairs({
+  { volume_min = -1 }, { volume_max = 1001 }, { volume_min = 30, volume_max = 30 },
+  { volume_min = 35, volume_max = 25 }, { volume_step = 0 }, { volume_step = 1.5 },
+  { volume_min = 10, volume = 9 }, { volume_max = 50, volume = 51 }, { volume = 101 },
+}) do assert(not pcall(m.setup, { audio = bad })) end
+m.setup({ audio = { volume_max = 55 } })
+assert(m._get_config().audio.volume == 55)
+m.setup({ audio = { volume_min = 90 } })
+assert(m._get_config().audio.volume == 90)
+m.setup({ audio = true })
+local a = m._get_config().audio
+assert(a.volume == 80 and a.volume_min == 0 and a.volume_max == 100 and a.volume_step == 5)
+m.setup()
+print('PASS audio volume bounds, initial value, step and defaults')
 assert(not pcall(m.setup, { fps = 0 }))
 assert(not pcall(m.setup, { cell_ratio = -1 }))
 assert(vim.fn.exists(':VideoPreview') == 2 and vim.fn.exists(':VideoPreviewStop') == 2)

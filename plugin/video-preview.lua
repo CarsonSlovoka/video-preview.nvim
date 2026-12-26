@@ -5,13 +5,9 @@ local function command(name, audio, solo, desc)
   vim.api.nvim_create_user_command(name, function(args)
     local mods = args.smods
     local display
-    if mods.tab >= 0 then
-      display = 'tab'
-    elseif mods.vertical then
-      display = 'vsplit'
-    elseif mods.horizontal or mods.split ~= '' then
-      display = 'split'
-    end
+    if mods.tab >= 0 then display = 'tab'
+    elseif mods.vertical then display = 'vsplit'
+    elseif mods.horizontal or mods.split ~= '' then display = 'split' end
     require('video-preview').open(args.fargs[1], {
       audio = audio, audio_only = solo, display = display,
     })

@@ -86,11 +86,8 @@ function Audio:clock()
         self:send({ 'set_property', 'pause', false }, generation * 2 + 1)
       end
     end
-    if wait > 0 then
-      self.timer:start(math.floor(wait * 1000 + 0.5), 0, resume)
-    else
-      resume()
-    end
+    if wait > 0 then self.timer:start(math.floor(wait * 1000 + 0.5), 0, resume)
+    else resume() end
   end
   if self.sample then return self.pts + self.delay + (t - self.sample) end
   return self.target + (t - self.anchor)
@@ -181,18 +178,16 @@ function Audio.open(path, cfg, failure, solo)
     '--no-sub', '--sub-auto=no', '--no-osc', '--osd-level=0',
     '--cache=no', '--cache-on-disk=no', '--resume-playback=no',
     '--save-position-on-quit=no', '--keep-open=yes', '--pause=yes',
+    -- mpv requires volume-max >= 100. The player also enforces smaller caps.
+    '--volume-max=' .. math.max(100, cfg.volume_max),
     '--volume=' .. cfg.volume, '--mute=' .. (cfg.muted and 'yes' or 'no'),
     '--input-ipc-client=fd://3', '--', path,
   }
   local fds = uv.socketpair(nil, nil, { nonblock = true }, {})
   if not fds then return nil, '無法建立匿名通訊管線' end
   local self = setmetatable({
-    timer = uv.new_timer(),
-    pipe = uv.new_pipe(false),
-    generation = 0,
-    pending = '',
-    failure = failure,
-    solo = solo,
+    timer = uv.new_timer(), pipe = uv.new_pipe(false), generation = 0,
+    pending = '', failure = failure, solo = solo,
   }, Audio)
   if not self.pipe or not self.timer or not self.pipe:open(fds[1]) then
     uv.fs_close(fds[1])

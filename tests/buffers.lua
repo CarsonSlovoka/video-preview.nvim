@@ -71,7 +71,7 @@ wait(function() return playing(a) and next(images) end, 'initial movie')
 local b = launch('AudioPreview', song)
 wait(function()
   return playing(b) and m.status(a).hidden and not next(images)
-      and count('mpv') == 2 and count('ffmpeg') == 0
+    and count('mpv') == 2 and count('ffmpeg') == 0
 end, 'video decoder suspended')
 local time, sound = m.status(a).position, m.status(b).position
 wait(function() return m.status(a).position > time + 0.2 and m.status(b).position > sound + 0.2 end,

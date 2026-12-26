@@ -295,8 +295,8 @@ require('video-preview').setup({ audio = { cover = false } })
 ### 音訊控制
 
 - `m`　切換靜音，再按一次恢復原音量
-- `+`　音量增加 5 個百分點
-- `-`　音量減少 5 個百分點
+- `+`　增加音量，預設每次 5 個百分點
+- `-`　減少音量，預設每次 5 個百分點
 - `[`　讓聲音提前 50 毫秒
 - `]`　讓聲音延後 50 毫秒
 - `\`　將影音偏移歸零
@@ -340,6 +340,9 @@ require('video-preview').setup({
     backend = 'mpv',
     mpv = 'mpv',
     volume = 80,
+    volume_min = 0,
+    volume_max = 100,
+    volume_step = 5,
     muted = false,
     delay = 0,
     fallback = true,
@@ -386,12 +389,35 @@ require('video-preview').setup({
 - `cover`　純音訊介面是否顯示內嵌專輯封面，預設開啟
 - `backend`　目前支援 mpv
 - `mpv`　執行檔名稱或完整路徑，例如 /opt/homebrew/bin/mpv
-- `volume`　初始音量，範圍為 0 至 100 的整數
+- `volume`　初始音量，預設 80，若自行指定，必須是上下限內的整數
+- `volume_min`、`volume_max`　最低與最高音量，預設為 0 和 100。兩者須為整數，且符合 `0 <= volume_min < volume_max <= 1000`
+- `volume_step`　按 `+` 或 `-` 時調整的百分點數，預設 5，可設為 1 至 1000 的整數
 - `muted`　以靜音開始有聲預覽，按 m 解除
 - `delay`　初始聲音偏移，範圍為負 5000 至正 5000 的整數毫秒，負值提前，正值延後
 - `fallback`　找不到 mpv、影片沒有音軌、音訊輸出失敗或 mpv 中途結束時，預設自動改用無聲預覽並在狀態列顯示原因，設為 false 則關閉預覽並提示錯誤
 
 純音訊檔沒有可切換的影片畫面，因此 mpv 無法播放時會關閉預覽並顯示原因
+
+#### 自訂音量範圍與步進
+
+以下設定讓有聲影片與純音訊從 50% 開始，最低 10%、最高 75%，每次調整 3 個百分點
+
+```lua
+require('video-preview').setup({
+  audio = {
+    volume = 50,
+    volume_min = 10,
+    volume_max = 75,
+    volume_step = 3,
+  },
+})
+```
+
+按 `?` 可查看該播放器的步進和上下限。從 74% 按 `+` 會停在 75%，再按 `-` 會降到 72%。靜音鍵 `m` 不受音量下限影響
+
+若省略 `volume`，預設的 80% 會自動調整到最接近的允許值。例如只設 `volume_max = 60` 時，初始音量就是 60%。若明確指定超出範圍的 `volume`，`setup()` 會回報設定錯誤
+
+上限超過 100% 時可使用 mpv 的軟體放大功能。高音量可能造成失真，建議從低音量逐步調高。修改 `setup()` 只影響之後開啟的播放器
 
 ### 影像選項
 
@@ -471,7 +497,8 @@ local video = require('video-preview')
 local s = video.status()
 if s and s.audio.ready then
   video.mute(s.buf)         -- 切換靜音
-  video.volume(5, s.buf)    -- 提高 5 個百分點
+  video.volume(5, s.buf)    -- 固定提高 5 個百分點
+  video.volume(-s.audio.volume_step, s.buf)  -- 依該播放器的步進降低一級
   video.offset(-50, s.buf)  -- 影片聲音提前 50 毫秒
   video.offset(nil, s.buf)  -- 偏移歸零
 end
@@ -508,7 +535,9 @@ hidden 表示播放器是否已隱藏，隱藏期間仍可讀取 position、paus
 
 position 與 duration 以秒為單位，尚未取得影片長度時 duration 為 nil
 
-audio 包含 enabled、ready、muted、volume、delay、pts 及 error，pts 是 mpv 最近回報的音訊秒數，暫停或尚未取得樣本時可能為 nil
+audio 包含 enabled、ready、muted、volume、volume_min、volume_max、volume_step、delay、pts 及 error，pts 是 mpv 最近回報的音訊秒數，暫停或尚未取得樣本時可能為 nil
+
+`video.volume(delta, buf)` 直接以整數百分點增減音量，與快捷鍵共用上下限。傳入的 `delta` 不會再乘上 `volume_step`
 
 ## 影音同步與記憶體
 

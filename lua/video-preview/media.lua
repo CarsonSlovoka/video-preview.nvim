@@ -37,13 +37,9 @@ function M.describe(info)
       if stream.codec_name then details[#details + 1] = stream.codec_name:upper() end
       local rate = tonumber(stream.sample_rate)
       if rate then details[#details + 1] = ('%g kHz'):format(rate / 1000) end
-      if stream.channels == 1 then
-        details[#details + 1] = '單聲道'
-      elseif stream.channels == 2 then
-        details[#details + 1] = '立體聲'
-      elseif stream.channels then
-        details[#details + 1] = stream.channels .. ' 聲道'
-      end
+      if stream.channels == 1 then details[#details + 1] = '單聲道'
+      elseif stream.channels == 2 then details[#details + 1] = '立體聲'
+      elseif stream.channels then details[#details + 1] = stream.channels .. ' 聲道' end
       media.details = table.concat(details, '  ·  ')
       media.tags = vim.tbl_extend('keep', media.tags, M.tags(stream.tags))
     elseif stream.codec_type == 'video' then
@@ -75,7 +71,7 @@ function M.probe(path, cfg, callback)
   return run({
     cfg.ffprobe, '-v', 'error', '-protocol_whitelist', 'file', '-show_entries',
     'stream=index,codec_type,codec_name,sample_rate,channels,duration:stream_disposition=attached_pic,timed_thumbnails'
-    .. ':stream_tags=title,artist,album,comment:format=duration:format_tags=title,artist,album',
+      .. ':stream_tags=title,artist,album,comment:format=duration:format_tags=title,artist,album',
     '-of', 'json', path,
   }, function(bytes)
     local ok, info = pcall(vim.json.decode, bytes or '')
