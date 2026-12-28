@@ -3,7 +3,7 @@ local api = vim.api
 local M = {}
 local screen = require('video-preview.screen')
 
-local function seconds(text)
+local function decimal(text)
   if not (text:match('^%d+$') or text:match('^%d+%.%d+$')) then return end
   return tonumber(text)
 end
@@ -17,7 +17,7 @@ function M.parse_time(value)
   local parts = vim.split(vim.trim(value), ':', { plain = true })
   local n = #parts
   if n > 3 then return end
-  local sec = seconds(parts[n])
+  local sec = decimal(parts[n])
   if not sec or sec == math.huge or (n > 1 and sec >= 60) then return end
   local total = 0
   for i = 1, n - 1 do
@@ -28,6 +28,28 @@ function M.parse_time(value)
   end
   total = total * 60 + sec
   if total < math.huge then return total end
+end
+
+-- Coordinates are percentages of the available travel, rounded to 0.01%.
+function M.coordinate(n)
+  if type(n) == 'number' and n >= 0 and n <= 100 then return math.floor(n * 100 + 0.5) / 100 end
+end
+
+function M.parse_viewbox(value, limits)
+  if type(value) == 'string' then
+    local parts = vim.split(vim.trim(value), '%s+')
+    if #parts ~= 2 and #parts ~= 3 then return end
+    for i, part in ipairs(parts) do
+      parts[i] = decimal(part)
+      if not parts[i] then return end
+    end
+    value = { x = parts[1], y = parts[2], zoom = parts[3] }
+  end
+  if type(value) ~= 'table' then return end
+  local x, y, z = M.coordinate(value.x), M.coordinate(value.y), value.zoom
+  if not x or not y then return end
+  if z ~= nil and (type(z) ~= 'number' or z % 1 ~= 0 or z < limits.min or z > limits.max) then return end
+  return { x = x, y = y }, z
 end
 
 -- Scale from the original bounds, never from a previously rounded size.
@@ -63,6 +85,19 @@ function M.close_help(s)
 end
 
 local labels = { ['<Space>'] = 'Space', ['<Esc>'] = 'Esc', ['<Bslash>'] = '\\', ['<lt>'] = '<' }
+
+-- A local <nowait> on the first key would consume it before Neovim
+-- could match a longer global mapping. Keep other player keys immediate.
+-- 按下leader時，就取消nowait, 因為有可能使用者想要觸發自定的熱鍵, 除了leader外，就直接用nowait
+local function map(buf, lhs, callback, desc)
+  local key = vim.keycode(lhs)
+  local prefix = vim.startswith(vim.keycode('<Leader>'), key)
+      or vim.startswith(vim.keycode('<LocalLeader>'), key)
+  vim.keymap.set('n', lhs, callback, {
+    buffer = buf, silent = true, nowait = not prefix, desc = desc,
+  })
+end
+
 local function help(s, actions)
   if s.help and api.nvim_win_is_valid(s.help) then return M.close_help(s) end
   screen.dismiss(s)
@@ -107,9 +142,9 @@ local function help(s, actions)
   local function dismiss()
     if s.help == win then M.close_help(s) end
   end
-  vim.keymap.set('n', '?', dismiss, { buffer = b, nowait = true })
-  vim.keymap.set('n', 'q', dismiss, { buffer = b, nowait = true })
-  vim.keymap.set('n', '<Esc>', dismiss, { buffer = b, nowait = true })
+  map(b, '?', dismiss)
+  map(b, 'q', dismiss)
+  map(b, '<Esc>', dismiss)
   api.nvim_create_autocmd('WinLeave', { buffer = b, once = true, callback = vim.schedule_wrap(dismiss) })
 end
 
@@ -134,7 +169,18 @@ function M.bind(s, video, target)
   add('i', '顯示或隱藏播放資訊', function() video.toggle_info(b) end, '影片')
   add('<lt>', ('縮小畫面 %d 個百分點'):format(step), function() video.zoom(-step, b) end, '影片')
   add('>', ('放大畫面 %d 個百分點'):format(step), function() video.zoom(step, b) end, '影片')
-  add('=', '還原為符合視窗大小', function() video.zoom(nil, b) end, '影片')
+  add('=', '還原為 100% 並置中', function() video.zoom(nil, b) end, '影片')
+  local function direction(key, label, dx, dy)
+    add(key, ('放大後向%s移動可視區 %g%%'):format(label, s.cfg.viewbox.step), function()
+      local distance = s.cfg.viewbox.step * vim.v.count1
+      video.pan(dx * distance, dy * distance, b)
+    end, '影片')
+  end
+  direction('<Left>', '左', -1, 0)
+  direction('<Right>', '右', 1, 0)
+  direction('<Up>', '上', 0, -1)
+  direction('<Down>', '下', 0, 1)
+  add('<Home>', '可視區置中，保留縮放', function() video.viewbox({ x = 50, y = 50 }, b) end, '影片')
   add('J', '降低解碼解析度', function() video.quality(-1, b) end, '影片')
   add('K', '提高解碼解析度', function() video.quality(1, b) end, '影片')
   add('R', '還原初始解析度', function() video.quality(nil, b) end, '影片')
@@ -151,9 +197,7 @@ function M.bind(s, video, target)
   add(']', '聲音延後 50 毫秒', function() video.offset(50, b) end, '影音同步')
   add('<Bslash>', '重設影音偏移', function() video.offset(nil, b) end, '影音同步')
   for _, action in ipairs(actions) do
-    vim.keymap.set('n', action[1], action[3], {
-      buffer = target or b, silent = true, nowait = true, desc = action[2],
-    })
+    map(target or b, action[1], action[3], action[2])
   end
 end
 

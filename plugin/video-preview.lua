@@ -56,6 +56,10 @@ vim.api.nvim_create_user_command('VideoPreviewSeek', function(args)
   require('video-preview').seek_to(args.args ~= '' and args.args or nil)
 end, { nargs = '?', desc = '跳到指定時間，接受秒數、分:秒或時:分:秒' })
 
+vim.api.nvim_create_user_command('VideoPreviewViewBox', function(args)
+  require('video-preview').viewbox(args.args ~= '' and args.args or nil)
+end, { nargs = '*', desc = '指定影片可視區 X Y [縮放百分比]' })
+
 -- Set only the local value for this buffer in this window, not the default
 -- inherited by other buffers opened in the same editing window.
 vim.api.nvim_create_autocmd({ 'FileType', 'BufWinEnter', 'WinEnter' }, {

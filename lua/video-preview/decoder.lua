@@ -12,8 +12,12 @@ function M.args(path, cfg, position, single)
   -- Crop the source first so zoom never allocates an oversized destination.
   local zoom = cfg.crop_zoom or 100
   if zoom > 100 then
-    filters[#filters + 1] = ("crop=w='max(1,round(iw*100/%d))':h='max(1,round(ih*100/%d))':exact=1")
-        :format(zoom, zoom)
+    -- Use actual rounded crop dimensions. Integer ratios also work in
+    -- locales with decimal commas, and 100% always reaches the far edge.
+    local box = cfg.viewbox or { x = 50, y = 50 }
+    filters[#filters + 1] = ("crop=w='max(1,round(iw*100/%d))':h='max(1,round(ih*100/%d))'"
+          .. ":x=(iw-ow)*%d/10000:y=(ih-oh)*%d/10000:exact=1")
+        :format(zoom, zoom, math.floor(box.x * 100 + 0.5), math.floor(box.y * 100 + 0.5))
   end
   filters[#filters + 1] = scale
   local fmt = 'rgb24'

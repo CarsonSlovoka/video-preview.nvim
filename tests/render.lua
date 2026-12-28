@@ -38,3 +38,22 @@ render(640, 360, 400, 50)
 render(640, 360, 100, 0)
 if arg[1] == '8k' then render(7680, 4320, 400, 80) end
 print('PASS FFmpeg center crop, alpha and PNG dimensions')
+
+-- Red and green encode original pixel coordinates. A 400% crop takes a
+-- 64x64 square with 192 pixels of travel on either axis.
+for _, xy in ipairs({ { 0, 0 }, { 100, 0 }, { 0, 100 }, { 100, 100 }, { 12.5, 68.75 }, { 50, 50 } }) do
+  local box = { x = xy[1], y = xy[2] }
+  local args = decoder.args('unused', { width = 64, height = 64, crop_zoom = 400, viewbox = box }, 0, true)
+  local cmd = { 'ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+    'nullsrc=s=256x256:r=1,format=gbrp,geq=r=X:g=Y:b=0' }
+  vim.list_extend(cmd, args, vim.fn.index(args, '-map') + 1)
+  local png = vim.system(cmd):wait(5000)
+  assert(png.code == 0, png.stderr)
+  local raw = vim.system({ 'ffmpeg', '-v', 'error', '-i', 'pipe:0', '-pix_fmt', 'rgb24',
+    '-threads', '1', '-f', 'rawvideo', 'pipe:1' }, { stdin = png.stdout }):wait(5000)
+  assert(raw.code == 0 and #raw.stdout == 64 * 64 * 3, raw.stderr)
+  local x, y = box.x * 192 / 100, box.y * 192 / 100
+  assert(raw.stdout:byte(1) == x and raw.stdout:byte(2) == y, vim.inspect(box))
+  assert(raw.stdout:byte(-3) == x + 63 and raw.stdout:byte(-2) == y + 63, vim.inspect(box))
+end
+print('PASS FFmpeg viewbox pixels at four corners, fractional offsets and center')

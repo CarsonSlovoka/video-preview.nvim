@@ -15,6 +15,8 @@
 
 播放時按 `?` 查看目前可用的快捷鍵，按 `t` 輸入目標時間。影片可用 `<`、`>` 縮放，用 `J`、`K` 調整解析度，用 `a`、`A` 調整不透明度
 
+放大後按方向鍵移動可視區，按 `Home` 回到中央，按 `=` 看回全景。想直接看右上角，可執行 `:VideoPreviewViewBox 100 0 400`
+
 ## 快速開始
 
 一邊寫程式一邊看影片，可用以下指令在旁邊開啟有聲影片，接著按 `Ctrl-w p` 回到編輯區
@@ -110,6 +112,7 @@ unzip video-preview.nvim.zip -d "$dest"
 - `:VideoPreviewHide`　隱藏播放器，保留目前的播放或暫停狀態
 - `:VideoPreviewShow`　回到原本的播放器，顯示目前進度
 - `:VideoPreviewSeek [時間]`　跳到指定時間，省略時開啟輸入提示
+- `:VideoPreviewViewBox [X Y [縮放]]`　設定可視區，省略參數時開啟輸入提示
 - `:VideoPreviewToggle`　暫停或繼續播放，不改變目前的視窗
 - `:VideoPreviewStop`　關閉預覽並停止影音程序
 
@@ -264,6 +267,25 @@ require('video-preview').setup({ audio = { cover = false } })
 
 按 `?` 開啟快捷鍵說明。內容依目前媒體類型及聲音狀態顯示，`h`、`l` 會列出實際設定的秒數。視窗較小時可按 `j`、`k` 捲動。在說明視窗內按 `?`、`Esc` 或 `q` 只會關閉說明，播放會繼續
 
+### 使用自己的 Leader 快捷鍵
+
+若已設定 `vim.g.mapleader = ' '` 並定義普通模式的 `<leader>m`，在播放器按 Space 再按 `m` 就會執行自己的映射。單按 `m` 仍然切換靜音。預設的反斜線 Leader、自訂 Leader 及 `<localleader>` 也適用
+
+播放器在建立快捷鍵時，會讓與 Leader 前綴重疊的按鍵交由 Neovim 等待後續輸入。其他播放鍵仍保留 `nowait`。請先設定 Leader 再定義映射，改動 Leader 後請重新開啟播放器。一般模式與全螢幕各有自己的 buffer，僅綁在其他 buffer 的映射不會自動帶入
+
+如果有較長的映射以 Space 開頭，單按 Space 可能要等 `timeoutlen` 才會暫停。使用 `notimeout` 時可能持續等待。插件不修改這兩個選項。可用 `:verbose nmap <leader>m` 與 `:set timeout? timeoutlen?` 檢查
+
+若希望保留 Space 當 Leader，並用另一個鍵立即暫停，可選擇在自己的設定加入以下範例。它只會在播放器裡綁定 `p`
+
+```lua
+vim.api.nvim_create_autocmd('FileType', {
+  pattern = 'videopreview',
+  callback = function(ev)
+    vim.keymap.set('n', 'p', '<Cmd>VideoPreviewToggle<CR>', { buffer = ev.buf })
+  end,
+})
+```
+
 ### 播放控制
 
 - **Space**　暫停或繼續播放
@@ -308,7 +330,9 @@ require('video-preview').setup({ audio = { cover = false } })
 | 按鍵 | 操作 | 預設值 |
 | --- | --- | --- |
 | `<`、`>` | 縮小、放大 | 5% 至 400%，每次 10 個百分點 |
-| `=` | 讓完整畫面符合視窗大小 | 一律回到 100% |
+| 方向鍵 | 放大後移動可視區，可加次數，例如 `3<Right>` | 每步為可移動距離的 5% |
+| `Home` | 讓可視區置中，保留縮放 | X、Y 都回到 50 |
+| `=` | 顯示完整畫面並置中 | 一律回到 100% |
 | `J`、`K` | 降低、提高一級 FFmpeg 輸出解析度 | 最高 7680×4320 |
 | `R` | 還原開啟時的輸出尺寸上限 | 640×360 |
 | `a`、`A` | 降低、提高影片不透明度 | 0% 至 100%，每次 10 個百分點 |
@@ -316,11 +340,35 @@ require('video-preview').setup({ audio = { cover = false } })
 
 開啟資訊列時，畫面上方會顯示縮放比例、影格尺寸上限和不透明度。例如 `200%  1280×720  α70%` 表示放大兩倍、輸出最多 1280×720，影片有 30% 透明度
 
-#### 只想放大畫面中央
+#### 移動放大後的可視區（viewbox）
 
 100% 表示整張影格等比例放進可用區域。縮小到 5% 時，寬高至少各留一個終端機字格。在 100% 以下調整尺寸只會更新圖片位置與大小
 
-超過 100% 時，FFmpeg 先取出中央區域，再縮放到輸出尺寸。200% 顯示中央約一半的寬和高，400% 各取約四分之一。畫面仍留在原本的視窗，不會蓋住狀態列或其他分割視窗。目前裁切中心固定，按 `=` 就能看回全景
+超過 100% 時，FFmpeg 先裁切再縮放到輸出尺寸。可視區的寬高由原有的縮放比例一起決定，保留影片比例。200% 顯示原圖約一半的寬和高，400% 各取約四分之一
+
+X、Y 表示可視區沿兩軸能移動的距離百分比。X 從最左邊的 0 到最右邊的 100，Y 從最上方的 0 到最下方的 100。預設 `50 50` 就是中央。舉例來說，1920×1080 的影片放大至 400% 後，可視區約 480×270，X 可移動 1440 像素，Y 可移動 810 像素。此時 `100 0` 對應的左上角是原圖的 (1440, 0)
+
+| 指令 | 結果 |
+| --- | --- |
+| `:VideoPreviewViewBox 100 0 400` | 直接放大至 400%，查看右上角 |
+| `:VideoPreviewViewBox 0 100` | 保留目前的倍率，移到左下角 |
+| `:VideoPreviewViewBox 62.5 50 200` | 放大至 200%，垂直置中，水平略偏右 |
+| `:VideoPreviewViewBox` | 開啟輸入框，預填目前的 X、Y 和縮放百分比。按 Esc 取消 |
+
+X、Y 以空白分隔，支援小數，四捨五入到小數點後兩位。第三個數字是縮放百分比，限 `zoom.min` 到 `zoom.max` 之間的整數。請直接輸入數字，不用加百分號。超出範圍的輸入不會改變畫面
+
+放大後，資訊列會顯示 `XY 50,50` 之類的位置。方向鍵移到邊界就會停下，可先按數字再按方向鍵。例如預設從中央按 `10<Right>` 會一次移到最右邊。這樣只需重新取圖一次，適合高解析度影片。裁切位置改變時會沿用原有的 FFmpeg 重新定位流程，連續按鍵時可能短暫延遲，有聲影片沿用同一個 mpv
+
+縮放在 100% 或以下時沒有可平移的範圍，方向鍵不改變位置。仍可用指令預設下次放大的位置。用 `<`、`>` 改變縮放會保留 X、Y，按 `=` 則一併恢復到 100% 和中央
+
+若常檢查影片右上角的時間戳記，可將下列設定併入原本的 `setup()`，每次開啟就從右上角放大兩倍，方向鍵每步移動 2.5%
+
+```lua
+require('video-preview').setup({
+  zoom = { initial = 200 },
+  viewbox = { x = 100, y = 0, step = 2.5 },
+})
+```
 
 #### 只想看清楚細節
 
@@ -338,7 +386,7 @@ require('video-preview').setup({ audio = { cover = false } })
 
 改變裁切、不透明度或解析度時會重新啟動該影片的 FFmpeg，有聲影片沿用同一個 mpv。暫停時只重新取一張影格。使用預設背景模式時，隱藏中的影片等到再次顯示才重新解碼
 
-每個播放器有自己的設定。同一個 buffer 在多個視窗中共用縮放、解析度與不透明度，畫面各自置中。再次開啟同一個檔案則使用初始值
+每個播放器有自己的設定。同一個 buffer 在多個視窗中共用可視區、縮放、解析度與不透明度，畫面各自置中。再次開啟同一個檔案則使用初始值
 
 ### 音訊控制
 
@@ -394,6 +442,7 @@ require('video-preview').setup({
   max_width = 7680,
   max_height = 4320,
   zoom = { min = 5, max = 400, initial = 100, step = 10 },
+  viewbox = { x = 50, y = 50, step = 5 },
   alpha = 100,
   alpha_step = 10,
   seek = 5,
@@ -440,7 +489,7 @@ require('video-preview').setup({
 | --- | --- |
 | `fullscreen.show_info` | 每次進入全螢幕時是否顯示資訊列。按 `i` 只改變這次的顯示 |
 | `fullscreen.background` | 背景色使用 `#RRGGBB`，例如 `'#101820'`。建議啟用終端機真彩色 |
-| `fullscreen.preserve_zoom` | 預設沿用目前縮放，退出後也保留調整。設為 false 時，進入改為 100%，退出恢復先前比例。涉及超過 100% 的裁切變動時，FFmpeg 需要重新取圖 |
+| `fullscreen.preserve_zoom` | 預設沿用目前縮放與可視區位置，退出後也保留調整。設為 false 時，進入改為 100% 並置中，退出恢復先前比例與位置。改變裁切區域時，FFmpeg 需要重新取圖 |
 | `fullscreen.hide_cmdline` | 預設暫時將該分頁的 `cmdheight` 設成 0，退出時還原。若命令列或輸入插件有相容性問題，設為 false 保留原本高度 |
 | `fullscreen.zindex` | 浮窗層級，整數 1 到 98。預設 90，在說明視窗下方。層級太低可能被其他浮窗遮住 |
 | `osd.enabled`、`osd.fullscreen_only` | 控制是否顯示提示，以及是否只在全螢幕顯示 |
@@ -508,7 +557,8 @@ require('video-preview').setup({
 - `width` 和 `height` 是初始影格的寬高上限，至少 16 像素，且不可超過對應的 `max_width` 和 `max_height`
 - `max_width` 和 `max_height` 控制 `K` 的上限，長邊最多 7680、短邊最多 4320。若主要播放直式影片，可設為 4320 和 7680，並將初始尺寸改為 360×640
 - `zoom.min` 可設 1 至 100，`zoom.max` 可設 100 至 400。`zoom.initial` 必須介於兩者之間。`zoom.step` 為每次調整的百分點，可設 1 至 400
-- `alpha` 是初始不透明度，可設 0 至 100。`alpha_step` 為每次調整的百分點，可設 1 至 100。以上尺寸、比例與步進都使用整數
+- `viewbox.x`、`viewbox.y` 是初始位置，可設 0 至 100。`viewbox.step` 是方向鍵每步移動的百分點，可設 0.01 至 100。三者都會四捨五入到小數點後兩位
+- `alpha` 是初始不透明度，可設 0 至 100。`alpha_step` 為每次調整的百分點，可設 1 至 100。影格尺寸、縮放與不透明度設定都使用整數
 - `seek` 是每次快進或倒退的秒數，可指定 0.01 至 86400 秒
 - `cell_ratio` 是終端機單一字格的高度除以寬度，可指定 0.25 至 8
 - `check_terminal` 控制開啟前是否檢查終端機的圖形支援
@@ -623,6 +673,10 @@ if s then
   -- video.seek_to(nil, s.buf)   -- 顯示時間輸入框
   if s.kind == 'video' then
     video.zoom(-10, s.buf)        -- 縮小 10 個百分點
+    -- video.viewbox({ x = 100, y = 0, zoom = 400 }, s.buf)  -- 放大到右上角
+    -- video.viewbox('50 50', s.buf)  -- 置中並保留倍率
+    -- video.viewbox(nil, s.buf)      -- 開啟座標輸入框
+    -- video.pan(-5, 10, s.buf)       -- 向左 5 個百分點、向下 10 個百分點
     video.alpha(-10, s.buf)       -- 降低 10 個百分點的不透明度
     -- video.alpha(nil, s.buf)    -- 還原初始不透明度
     video.quality(1, s.buf)       -- 提高一級解析度
@@ -633,6 +687,8 @@ end
 ```
 
 `seek_to` 使用絕對時間，`seek` 使用相對秒數。影片的 `status()` 另外包含 `zoom`（縮放百分比）、`alpha`（不透明度百分比）、`width` 和 `height`（像素上限）
+
+`status().viewbox` 會回傳目前位置的副本，例如 `{ x = 50, y = 50 }`。純音訊沒有此欄位。`video.pan(dx, dy, buf)` 使用相對百分點，不再乘以 `step`，到達邊界時會停在 0 或 100
 
 控制函式的最後一個參數可指定 buffer 編號，省略時使用目前或最近使用的播放器。指定 `0` 時只選目前的 buffer。查無指定播放器時 `status(bufnr)` 回傳 nil
 
@@ -749,15 +805,19 @@ nvim --clean -i NONE -l tests/music.lua "$HOME/Music/cover.m4a" "$HOME/Music/aud
 nvim --clean -i NONE -l tests/buffers.lua "$HOME/Movies/demo.mov" "$HOME/Music/audio-only.mp4"
 nvim --clean -i NONE -l tests/controls.lua "$HOME/Movies/demo.mov" "$HOME/Music/audio-only.mp4"
 nvim --clean -i NONE -l tests/modes.lua "$HOME/Movies/demo.mov" "$HOME/Music/audio-only.mp4"
+nvim --clean -i NONE -l tests/viewbox.lua "$HOME/Movies/demo.mov"
+nvim --clean -i NONE -l tests/leader.lua "$HOME/Movies/demo.mov"
 ```
 
-`tests/render.lua` 使用 FFmpeg 內建測試圖，驗證中央裁切、PNG 尺寸及實際像素的 Alpha 值。若要加測 8K 單張影格，可執行下列指令，這項測試不需要外部影片，也不會傳送圖片到終端機
+`tests/render.lua` 使用 FFmpeg 內建測試圖，驗證中央、四角、小數座標的實際裁切像素、PNG 尺寸和 Alpha 值。若要加測 8K 單張影格，可執行下列指令，這項測試不需要外部影片，也不會傳送圖片到終端機
 
 ```sh
 nvim --clean -i NONE -l tests/render.lua 8k
 ```
 
 播放測試需要 FFmpeg 與 ffprobe，音訊測試另需 mpv
+
+`tests/viewbox.lua` 驗證方向鍵次數、直接定位、邊界、暫停、影片結尾、不同播放器的獨立位置，以及全螢幕切換。`tests/leader.lua` 會另啟一個無頭 Neovim，將 Leader 和後續按鍵分開送入，驗證使用者映射及單鍵播放功能
 
 `tests/modes.lua` 檢查模式切換、資訊列、OSD 計時與疊放、分割視窗還原、終端機大小變化、播放進度、程序數量、命令列高度與關閉清理。手動確認時可在 Ghostty 或 kitty 內依序按 `i`、`f`、`Space`、`i`、`Esc`，應回到已暫停且沒有資訊列的原視窗
 

@@ -137,6 +137,9 @@ function M.status(s)
   local text = ('%s  %s / %s'):format(state, player.clock(s.pos), player.clock(s.duration))
   if s.kind == 'video' then
     text = text .. ('  %d%%  %d×%d  α%d%%'):format(s.zoom, s.cfg.width, s.cfg.height, s.alpha)
+    if s.zoom > 100 then
+      text = text .. ('  XY %g,%g'):format(s.viewbox.x, s.viewbox.y)
+    end
   end
   if s.audio then
     local sound = s.muted and '靜音' or ('音量 %d%%'):format(s.volume)

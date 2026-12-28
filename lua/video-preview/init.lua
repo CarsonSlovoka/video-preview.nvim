@@ -60,6 +60,7 @@ local defaults = {
   max_width = 7680,
   max_height = 4320,
   zoom = { min = 5, max = 400, step = 10, initial = 100 },
+  viewbox = { x = 50, y = 50, step = 5 },
   alpha = 100,
   alpha_step = 10,
   seek = 5,
@@ -101,7 +102,7 @@ function M.setup(opts)
   for k in pairs(opts.zoom or {}) do
     assert(defaults.zoom[k] ~= nil, 'video-preview 未知縮放設定 ' .. tostring(k))
   end
-  for _, key in ipairs({ 'fullscreen', 'osd' }) do
+  for _, key in ipairs({ 'fullscreen', 'osd', 'viewbox' }) do
     if opts[key] ~= nil then vim.validate(key, opts[key], 'table') end
     for k in pairs(opts[key] or {}) do
       assert(defaults[key][k] ~= nil, 'video-preview 未知設定 ' .. key .. '.' .. tostring(k))
@@ -166,6 +167,10 @@ function M.setup(opts)
   check('max', 100, 400, true, cfg.zoom)
   check('initial', cfg.zoom.min, cfg.zoom.max, true, cfg.zoom)
   check('step', 1, 400, true, cfg.zoom)
+  for _, key in ipairs({ 'x', 'y', 'step' }) do
+    check(key, key == 'step' and 0.01 or 0, 100, false, cfg.viewbox)
+    cfg.viewbox[key] = controls.coordinate(cfg.viewbox[key])
+  end
   check('alpha', 0, 100, true)
   check('alpha_step', 1, 100, true)
   check('seek', 0.01, 86400)
@@ -340,7 +345,9 @@ local function play(s, at, paused, keep_audio, final)
     return idle(s)
   end
   view.status(s)
-  local opts = vim.tbl_extend('force', s.cfg, { crop_zoom = math.max(100, s.zoom), alpha = s.alpha })
+  local opts = vim.tbl_extend('force', s.cfg, {
+    crop_zoom = math.max(100, s.zoom), viewbox = s.viewbox, alpha = s.alpha,
+  })
   s.cancel = decoder.start(s.path, opts, target, paused, function(frame, timestamp)
     if s.closed or serial ~= s.serial then return end
     view.show(s, frame)
@@ -447,23 +454,27 @@ function M.seek(delta, buf)
   flash_time(s)
 end
 
+-- A prompt can complete asynchronously, after a buffer switch.
+local function prompt(s, opts, accept)
+  if s.full then
+    s.input = true
+    view.layout(s)
+  end
+  vim.ui.input(opts, function(input)
+    if s.input then
+      s.input = nil
+      view.layout(s)
+    end
+    if not s.closed and input and vim.trim(input) ~= '' then accept(input, s.buf) end
+  end)
+  return true
+end
+
 function M.seek_to(value, buf)
   local s = resolve(buf)
   if not s then return warn('找不到播放器') end
   if value == nil then
-    -- vim.ui.input may complete asynchronously, after a buffer switch.
-    if s.full then
-      s.input = true
-      view.layout(s)
-    end
-    vim.ui.input({ prompt = '跳到時間（秒、分:秒、時:分:秒） ' }, function(input)
-      if s.input then
-        s.input = nil
-        view.layout(s)
-      end
-      if not s.closed and input and vim.trim(input) ~= '' then M.seek_to(input, s.buf) end
-    end)
-    return true
+    return prompt(s, { prompt = '跳到時間（秒、分:秒、時:分:秒） ' }, M.seek_to)
   end
   local at = controls.parse_time(value)
   if not at then return warn('請輸入秒數、分:秒或時:分:秒，例如 90、1:30 或 0:01:30.5') end
@@ -487,20 +498,60 @@ local function percent(current, delta, initial, lo, hi)
   return math.max(lo, math.min(hi, current + delta))
 end
 
+-- Replace the position as a unit so fullscreen can save it by reference.
+-- One edit of position and zoom needs at most one decoder restart.
+local function set_crop(s, zoom, box)
+  local old, prev = s.zoom, s.viewbox
+  if zoom == old and box.x == prev.x and box.y == prev.y then return end
+  s.zoom, s.viewbox = zoom, box
+  if s.kind ~= 'video' then return end
+  if math.max(zoom, old) > 100 then
+    refresh_video(s)
+  elseif zoom ~= old then
+    view.layout(s)
+  end
+end
+
 function M.zoom(delta, buf)
   local s = resolve(buf)
   if not s or s.kind ~= 'video' then return end
-  local z, old = s.cfg.zoom, s.zoom
-  s.zoom = percent(old, delta, 100, z.min, z.max)
-  if old ~= s.zoom then
-    if math.max(old, s.zoom) > 100 then
-      refresh_video(s)
-    else
-      view.layout(s)
-    end
-  end
+  local z = s.cfg.zoom
+  set_crop(s, percent(s.zoom, delta, 100, z.min, z.max), delta == nil and { x = 50, y = 50 } or s.viewbox)
   flash(s, ('縮放 %d%%'):format(s.zoom))
   return s.zoom
+end
+
+function M.viewbox(value, buf)
+  local s = resolve(buf)
+  if not s or s.kind ~= 'video' then return false end
+  if value == nil then
+    return prompt(s, {
+      prompt = '可視區 X Y [縮放%] ',
+      default = ('%g %g %d'):format(s.viewbox.x, s.viewbox.y, s.zoom):gsub(',', '.'),
+    }, M.viewbox)
+  end
+  local box, zoom = controls.parse_viewbox(value, s.cfg.zoom)
+  if not box then
+    return warn(('請輸入 X Y [縮放]，X、Y 為 0 到 100，縮放為 %d 到 %d 的整數')
+      :format(s.cfg.zoom.min, s.cfg.zoom.max))
+  end
+  set_crop(s, zoom or s.zoom, box)
+  flash(s, ('可視區 %g, %g  ·  %d%%'):format(box.x, box.y, s.zoom))
+  return true
+end
+
+function M.pan(dx, dy, buf)
+  local s = resolve(buf)
+  if not s or s.kind ~= 'video' then return false end
+  if s.zoom <= 100 then
+    flash(s, '請先放大到超過 100%')
+    return false
+  end
+  local function move(pos, delta)
+    assert(type(delta) == 'number' and math.abs(delta) < math.huge, '請指定有效的平移量')
+    return math.max(0, math.min(100, pos + delta))
+  end
+  return M.viewbox({ x = move(s.viewbox.x, dx), y = move(s.viewbox.y, dy) }, s.buf)
 end
 
 function M.alpha(delta, buf)
@@ -567,18 +618,10 @@ function M.offset(delta, buf)
   flash(s, ('影音偏移 %+d ms'):format(s.delay))
 end
 
--- Only a change to the source crop needs new frames. The default
--- fullscreen path only changes the placement of the current frame.
-local function screen_zoom(s, zoom)
-  if not zoom or zoom == s.zoom then return end
-  local old = s.zoom
-  s.zoom = zoom
-  if s.kind == 'video' and math.max(old, zoom) > 100 then refresh_video(s) end
-end
-
 local function leave(s)
   s.input = nil
-  screen_zoom(s, screen.leave(s))
+  local zoom, box = screen.leave(s)
+  if zoom then set_crop(s, zoom, box) end
 end
 
 function M.set_mode(mode, buf)
@@ -597,7 +640,7 @@ function M.set_mode(mode, buf)
     refresh()
     if s.closed or s.hidden then return false end
     screen.enter(s, function(b) controls.bind(s, M, b) end)
-    if not s.cfg.fullscreen.preserve_zoom then screen_zoom(s, 100) end
+    if not s.cfg.fullscreen.preserve_zoom then set_crop(s, 100, { x = 50, y = 50 }) end
   else
     s.base_mode = mode
     if s.full then leave(s) end
@@ -661,6 +704,7 @@ function M.status(buf)
     cover = cover,
     alpha = s.kind == 'video' and s.alpha or nil,
     zoom = s.kind == 'video' and s.zoom or nil,
+    viewbox = s.kind == 'video' and vim.deepcopy(s.viewbox) or nil,
     width = s.kind == 'video' and s.cfg.width or nil,
     height = s.kind == 'video' and s.cfg.height or nil,
     hidden = s.hidden,
@@ -945,6 +989,7 @@ function M.open(path, opts)
     levels = levels,
     base_level = base,
     level = base,
+    viewbox = { x = config.viewbox.x, y = config.viewbox.y },
     pos = 0,
     cfg = vim.deepcopy(config),
     serial = 0,

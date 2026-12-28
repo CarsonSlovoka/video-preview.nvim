@@ -123,7 +123,7 @@ function M.leave(s)
   if focused and api.nvim_win_is_valid(f.origin) and api.nvim_win_get_buf(f.origin) == s.buf then
     api.nvim_set_current_win(f.origin)
   end
-  return f.zoom
+  return f.zoom, f.viewbox
 end
 
 function M.enter(s, bind)
@@ -135,7 +135,7 @@ function M.enter(s, bind)
     tab = api.nvim_get_current_tabpage(),
     info = cfg.show_info
   }
-  if not cfg.preserve_zoom then f.zoom = s.zoom end
+  if not cfg.preserve_zoom then f.zoom, f.viewbox = s.zoom, s.viewbox end
   s.full, owners[f.buf] = f, s
   local ok, err = pcall(function()
     if cfg.hide_cmdline and vim.o.cmdheight > 0 then
