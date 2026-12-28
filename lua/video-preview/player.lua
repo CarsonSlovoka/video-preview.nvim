@@ -1,4 +1,5 @@
 -- Audio-only buffer. Keep the artwork outside the rows used by text.
+local keymaps = require('video-preview.keymaps')
 local api = vim.api
 local ns = api.nvim_create_namespace('video-preview-player')
 local width = vim.fn.strdisplaywidth
@@ -86,7 +87,10 @@ function M.render(s, w, h, art)
   end
   if h >= 2 then center(bottom - 1, times, 'NormalFloat') end
   center(bottom, state .. '    ' .. vol, s.paused and 'DiagnosticWarn' or 'DiagnosticOk')
-  if bottom < h and w >= 28 then center(bottom + 1, 't 跳轉  ·  ? 快捷鍵', 'Comment') end
+  if bottom < h and w >= 28 then
+    local hints = keymaps.hints(s.maps, { { 'seek_to', '跳轉' }, { 'help', '快捷鍵' } }, '  ·  ')
+    if hints ~= '' then center(bottom + 1, hints, 'Comment') end
+  end
 end
 
 return M

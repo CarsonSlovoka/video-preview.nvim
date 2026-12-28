@@ -72,6 +72,25 @@ local function run()
       assert(vim.o.timeout and vim.o.timeoutlen == 500)
     ]])
   end
+  -- A short custom binding must wait for its longer sibling even when
+  -- neither starts with a leader. Test the same pair in both buffers.
+  lua([[
+    video.stop_all()
+    video.setup({ check_terminal = false, keymaps = { toggle = 'g', fullscreen = 'gf' } })
+    local ok, b = video.open(...)
+    assert(ok and vim.wait(5000, function() return video.status(b).position > 0.1 end))
+    assert(vim.fn.maparg('g', 'n', false, true).nowait == 0)
+  ]], movie)
+  press('g')
+  press('f')
+  lua('assert(video.status().fullscreen and not video.status().paused)')
+  press('g')
+  vim.wait(560)
+  lua('assert(video.status().fullscreen and video.status().paused)')
+  press('g')
+  press('f')
+  lua('assert(not video.status().fullscreen and video.status().paused)')
+  print('PASS separate g / gf, timeout and fullscreen')
 end
 local ok, err = pcall(run)
 pcall(lua, 'if video then video.stop_all() end')

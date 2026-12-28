@@ -17,6 +17,8 @@
 
 放大後按方向鍵移動可視區，按 `Home` 回到中央，按 `=` 看回全景。想直接看右上角，可執行 `:VideoPreviewViewBox 100 0 400`
 
+本文操作範例採用預設按鍵。若 Space 已經用作 Leader，可在 [自訂快捷鍵](#自訂快捷鍵) 把暫停改成 `p`
+
 ## 快速開始
 
 一邊寫程式一邊看影片，可用以下指令在旁邊開啟有聲影片，接著按 `Ctrl-w p` 回到編輯區
@@ -267,24 +269,156 @@ require('video-preview').setup({ audio = { cover = false } })
 
 按 `?` 開啟快捷鍵說明。內容依目前媒體類型及聲音狀態顯示，`h`、`l` 會列出實際設定的秒數。視窗較小時可按 `j`、`k` 捲動。在說明視窗內按 `?`、`Esc` 或 `q` 只會關閉說明，播放會繼續
 
-### 使用自己的 Leader 快捷鍵
+### 自訂快捷鍵
 
-若已設定 `vim.g.mapleader = ' '` 並定義普通模式的 `<leader>m`，在播放器按 Space 再按 `m` 就會執行自己的映射。單按 `m` 仍然切換靜音。預設的反斜線 Leader、自訂 Leader 及 `<localleader>` 也適用
-
-播放器在建立快捷鍵時，會讓與 Leader 前綴重疊的按鍵交由 Neovim 等待後續輸入。其他播放鍵仍保留 `nowait`。請先設定 Leader 再定義映射，改動 Leader 後請重新開啟播放器。一般模式與全螢幕各有自己的 buffer，僅綁在其他 buffer 的映射不會自動帶入
-
-如果有較長的映射以 Space 開頭，單按 Space 可能要等 `timeoutlen` 才會暫停。使用 `notimeout` 時可能持續等待。插件不修改這兩個選項。可用 `:verbose nmap <leader>m` 與 `:set timeout? timeoutlen?` 檢查
-
-若希望保留 Space 當 Leader，並用另一個鍵立即暫停，可選擇在自己的設定加入以下範例。它只會在播放器裡綁定 `p`
+在既有的 `setup()` 裡加入 `keymaps` 即可。若想把 Space 留給 Leader，先試著只改暫停鍵
 
 ```lua
-vim.api.nvim_create_autocmd('FileType', {
-  pattern = 'videopreview',
-  callback = function(ev)
-    vim.keymap.set('n', 'p', '<Cmd>VideoPreviewToggle<CR>', { buffer = ev.buf })
-  end,
+require('video-preview').setup({
+  keymaps = { toggle = 'p' },
 })
 ```
+
+這樣按 `p` 就能暫停或繼續，播放器不再綁定 Space。未指定的功能沿用預設鍵。設定只影響之後開啟的播放器，同一部影片的 `normal`、`clean` 和 `fullscreen` 共用一份按鍵設定
+
+| 想做的事 | 寫法 | 效果 |
+| --- | --- | --- |
+| 保留預設鍵 | 省略該欄位 | `default_keymaps = true` 時有效 |
+| 改成另一個鍵 | `toggle = 'p'` | 用 `p` 取代 Space |
+| 同一功能綁多個鍵 | `toggle = { 'p', '<Space>' }` | 清單會取代原本的綁定，要保留舊鍵就把它列進去 |
+| 停用單一綁定 | `mute = false` | 播放器不再占用 `m`，仍能呼叫 `video.mute()` |
+| 使用連續按鍵 | `fullscreen = 'gf'` | 依序按 `g`、`f` 進入或退出全螢幕 |
+
+例如想用 `hjkl` 移動放大後的可視區，同時將快轉、倒退移到方向鍵，可以一次交換按鍵
+
+```lua
+require('video-preview').setup({
+  keymaps = {
+    toggle = 'p',
+    seek_backward = '<Left>',
+    seek_forward = '<Right>',
+    pan_left = 'h',
+    pan_down = 'j',
+    pan_up = 'k',
+    pan_right = 'l',
+    fullscreen = { 'f', '<F11>' },
+    mute = 'M',
+    stop = { 'q', '<C-q>' },
+    alpha_down = false,
+    alpha_up = false,
+  },
+})
+```
+
+放大後按 `3l` 就會向右移動三步。若改綁方向鍵，記得同時替換或停用占用該鍵的平移功能。以上範例是不同的設定方案，請把需要的欄位合併到同一次 `setup()`
+
+#### 只啟用自己指定的按鍵
+
+把 `default_keymaps` 設為 `false`，以下範例只會綁定四個鍵
+
+```lua
+require('video-preview').setup({
+  default_keymaps = false,
+  keymaps = {
+    toggle = 'p',
+    fullscreen = 'f',
+    stop = 'q',
+    help = '?',
+  },
+})
+```
+
+若希望自行管理全部快捷鍵，可以一次停用所有播放器映射
+
+```lua
+require('video-preview').setup({ keymaps = false })
+```
+
+這時 `?`、`Esc`、`q` 也不會由播放器接管。仍可使用 `:VideoPreviewToggle`、`:VideoPreviewFullscreen`、`:VideoPreviewHide`、`:VideoPreviewStop` 等指令及 Lua API。停用插件的映射後，Neovim 內建操作與其他映射仍可能回應該鍵
+
+#### 完整動作名稱與預設值
+
+`lua/video-preview/keymaps.lua` 集中管理下列 30 個動作的預設鍵。一般只需設定想修改的幾項
+
+```lua
+require('video-preview').setup({
+  default_keymaps = true,
+  keymaps = {
+    -- 播放
+    help = '?',
+    toggle = '<Space>',
+    seek_backward = 'h',
+    seek_forward = 'l',
+    seek_to = 't',
+    restart = 'r',
+    escape = '<Esc>',
+    stop = 'q',
+
+    -- 畫面與縮放
+    fullscreen = 'f',
+    toggle_info = 'i',
+    zoom_out = '<lt>',
+    zoom_in = '>',
+    zoom_reset = '=',
+
+    -- 可視區
+    pan_left = '<Left>',
+    pan_right = '<Right>',
+    pan_up = '<Up>',
+    pan_down = '<Down>',
+    pan_reset = '<Home>',
+
+    -- 解析度與不透明度
+    quality_down = 'J',
+    quality_up = 'K',
+    quality_reset = 'R',
+    alpha_down = 'a',
+    alpha_up = 'A',
+    alpha_reset = '0',
+
+    -- 聲音與影音偏移
+    mute = 'm',
+    volume_up = '+',
+    volume_down = '-',
+    offset_backward = '[',
+    offset_forward = ']',
+    offset_reset = '<Bslash>',
+  },
+})
+```
+
+`<lt>` 代表小於符號，`<Bslash>` 代表反斜線。可使用 Neovim 的特殊鍵寫法，例如 `<F11>`、`<C-q>` 和 `<Space>`。終端機和作業系統可能先攔下某些組合鍵
+
+#### 快捷鍵說明與畫面提示
+
+- 按 `help` 對應的鍵開啟說明。說明會依媒體類型、聲音狀態及設定顯示可用的功能，同一功能的所有按鍵都會列出
+- 浮窗下方、影片資訊列及音樂介面的簡短提示只顯示各功能的第一個鍵，停用的項目會從提示中移除
+- 說明視窗裡，`help`、`escape` 和 `stop` 綁定的鍵只會關閉說明。即使停用 `escape` 和 `stop`，仍可再按一次 `help` 回到播放畫面
+- 在播放器外自行建立的映射不會自動加入說明清單。若要同步顯示提示，請使用 `keymaps` 改鍵
+
+### Leader、連續按鍵與衝突檢查
+
+請先設定 `vim.g.mapleader`、`vim.g.maplocalleader`，再設定播放器。在下面的例子裡，按 Space 再按 `v`、`m` 切換靜音，按逗號再按 `r` 從頭播放。原有的全域 `<leader>m` 仍可使用
+
+```lua
+vim.g.mapleader = ' '
+vim.g.maplocalleader = ','
+
+require('video-preview').setup({
+  keymaps = {
+    toggle = 'g',
+    fullscreen = 'gf',
+    mute = '<leader>vm',
+    restart = '<localleader>r',
+  },
+})
+```
+
+- **前綴可以共存。** 例如 `g` 和 `gf` 同時存在時，Neovim 會等下一個鍵。單按 `g` 可能要等 `timeoutlen` 才會暫停，設成 `notimeout` 時可能持續等待。插件保留你的 `timeout` 和 `timeoutlen` 設定
+- **同一個鍵不能重複綁定。** 例如只設定 `toggle = 'm'`，就會和預設的 `mute` 衝突。可以同時設 `mute = false` 或 `mute = 'M'`。`setup()` 會先合併所有動作，再以 Neovim 展開後的按鍵檢查，包含 Leader 和等效寫法，例如 `<Space>` 和空白字元
+- **設定錯誤會保留上一次有效設定。** 未知的動作名、空字串、空清單、錯誤的值類型和重複鍵都會報錯。若想停用，請用 `false`
+- **檢查範圍是播放器自己的設定。** 若把播放器動作設成與全域映射完全相同的按鍵，播放器的 buffer 區域映射會優先。可在播放器用 `:verbose nmap <leader>m` 及 `:set timeout? timeoutlen?` 排查
+- 開啟播放器時會再次檢查 Leader 並記住當下的按鍵。變更 Leader 或重新執行 `setup()` 後，既有播放器連同它的全螢幕視窗都沿用原來的設定。重新開啟播放器即可套用新設定
 
 ### 播放控制
 
@@ -416,6 +550,8 @@ require('video-preview').setup({
 ```lua
 require('video-preview').setup({
   display = 'buffer',
+  default_keymaps = true,
+  keymaps = {},  -- 使用上方的 30 個預設動作，這裡只填需要覆蓋的項目
   mode = 'normal',
   show_info = true,
   fullscreen = {
@@ -785,6 +921,7 @@ vim.ui.img 仍是實驗性 API，升級 Neovim 後可用 `:help vim.ui.img` 查�
 
 ```sh
 nvim --clean -i NONE -l tests/health.lua
+nvim --clean -i NONE -l tests/keymaps.lua
 ```
 
 以下指令測試 PNG 解析、影像處理、無聲影片、有聲影片與純音訊播放器
@@ -807,6 +944,7 @@ nvim --clean -i NONE -l tests/controls.lua "$HOME/Movies/demo.mov" "$HOME/Music/
 nvim --clean -i NONE -l tests/modes.lua "$HOME/Movies/demo.mov" "$HOME/Music/audio-only.mp4"
 nvim --clean -i NONE -l tests/viewbox.lua "$HOME/Movies/demo.mov"
 nvim --clean -i NONE -l tests/leader.lua "$HOME/Movies/demo.mov"
+nvim --clean -i NONE -l tests/keymaps.lua "$HOME/Movies/demo.mov" "$HOME/Music/audio-only.mp4"
 ```
 
 `tests/render.lua` 使用 FFmpeg 內建測試圖，驗證中央、四角、小數座標的實際裁切像素、PNG 尺寸和 Alpha 值。若要加測 8K 單張影格，可執行下列指令，這項測試不需要外部影片，也不會傳送圖片到終端機
@@ -817,7 +955,9 @@ nvim --clean -i NONE -l tests/render.lua 8k
 
 播放測試需要 FFmpeg 與 ffprobe，音訊測試另需 mpv
 
-`tests/viewbox.lua` 驗證方向鍵次數、直接定位、邊界、暫停、影片結尾、不同播放器的獨立位置，以及全螢幕切換。`tests/leader.lua` 會另啟一個無頭 Neovim，將 Leader 和後續按鍵分開送入，驗證使用者映射及單鍵播放功能
+`tests/keymaps.lua` 不帶檔案時驗證預設鍵、交換、別名、衝突、無效輸入與設定還原。傳入影片和純音訊檔時，還會檢查改鍵、停用、說明內容、浮窗提示、全螢幕及不同播放器之間的設定隔離
+
+`tests/viewbox.lua` 驗證方向鍵次數、直接定位、邊界、暫停、影片結尾、不同播放器的獨立位置，以及全螢幕切換。`tests/leader.lua` 會另啟一個無頭 Neovim，將 Leader 和後續按鍵分開送入，驗證使用者映射、單鍵播放功能，以及 `g` 和 `gf` 共用前綴的行為
 
 `tests/modes.lua` 檢查模式切換、資訊列、OSD 計時與疊放、分割視窗還原、終端機大小變化、播放進度、程序數量、命令列高度與關閉清理。手動確認時可在 Ghostty 或 kitty 內依序按 `i`、`f`、`Space`、`i`、`Esc`，應回到已暫停且沒有資訊列的原視窗
 

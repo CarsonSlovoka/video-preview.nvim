@@ -1,3 +1,4 @@
+local keymaps = require('video-preview.keymaps')
 local decoder = require('video-preview.decoder')
 local media = require('video-preview.media')
 local Audio = require('video-preview.audio')
@@ -38,6 +39,8 @@ local function touch(s)
 end
 
 local defaults = {
+  default_keymaps = true,
+  keymaps = {},
   display = 'buffer',
   lifecycle = 'window',
   mode = 'normal',
@@ -178,6 +181,7 @@ function M.setup(opts)
   vim.validate('ffmpeg', cfg.ffmpeg, 'string')
   if cfg.ffprobe ~= false then vim.validate('ffprobe', cfg.ffprobe, 'string') end
   vim.validate('check_terminal', cfg.check_terminal, 'boolean')
+  keymaps.resolve(cfg) -- Validate atomically before replacing the active configuration.
   config = cfg
 end
 
@@ -971,12 +975,15 @@ function M.open(path, opts)
   if opts.audio_only then mode = 'normal' end
   local display = opts.display or config.display
   assert(modes[display], '不支援的顯示方式')
+  -- Leaders may have changed since setup(). Check them before creating a buffer.
+  local maps = keymaps.resolve(config)
   local current = resolve(0)
   if current and current.full then M.exit_fullscreen(current.buf) end
   local buf = api.nvim_create_buf(true, true)
   local levels, base = controls.resolutions(config.width, config.height, config.max_width, config.max_height)
   local s = {
     buf = buf,
+    maps = maps,
     display = display,
     views = {},
     creating = true,

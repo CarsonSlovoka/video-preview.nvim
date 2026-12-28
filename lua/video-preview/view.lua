@@ -1,4 +1,5 @@
 -- A player owns a listed buffer. Windows are replaceable views of that buffer.
+local keymaps = require('video-preview.keymaps')
 local api = vim.api
 local player = require('video-preview.player')
 local screen = require('video-preview.screen')
@@ -10,6 +11,10 @@ local function geometry(s)
   local w = math.max(1, math.min(vim.o.columns - 4, math.floor(vim.o.columns * 0.84)))
   local h = math.max(1, math.min(vim.o.lines - vim.o.cmdheight - 4, math.floor(vim.o.lines * 0.8)))
   if music then w, h = math.min(w, 72), math.min(h, s.art and 25 or 10) end
+  local hints = clean and '' or keymaps.hints(s.maps, {
+    { 'toggle', '暫停/繼續' }, { 'seek_to', '跳轉' }, { 'help', '快捷鍵' },
+    { 'escape', '隱藏' }, { 'stop', '關閉' },
+  })
   return {
     relative = 'editor',
     width = w,
@@ -19,7 +24,7 @@ local function geometry(s)
     col = math.max(0, math.floor((vim.o.columns - w - 2) / 2)),
     title = clean and '' or ' ' .. s.name .. ' ',
     title_pos = 'center',
-    footer = clean and '' or ' Space 暫停/繼續  t 跳轉  ? 快捷鍵  Esc 隱藏  q 關閉 ',
+    footer = hints == '' and '' or ' ' .. hints .. ' ',
     footer_pos = 'center',
   }
 end
@@ -147,7 +152,8 @@ function M.status(s)
   elseif s.audio_error then
     text = text .. '  無聲 · ' .. s.audio_error
   end
-  text = player.fit(text .. '  ? 快捷鍵  ' .. s.name, math.max(1, s.width - 1))
+  if s.maps.help then text = text .. '  ' .. s.maps.help.keys[1].label .. ' 快捷鍵' end
+  text = player.fit(text .. '  ' .. s.name, math.max(1, s.width - 1))
   write_info(s, text)
 end
 
