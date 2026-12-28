@@ -1,6 +1,7 @@
 -- Keep the help and buffer-local mappings in the same order and definition.
 local api = vim.api
 local M = {}
+local screen = require('video-preview.screen')
 
 local function seconds(text)
   if not (text:match('^%d+$') or text:match('^%d+%.%d+$')) then return end
@@ -64,6 +65,7 @@ end
 local labels = { ['<Space>'] = 'Space', ['<Esc>'] = 'Esc', ['<Bslash>'] = '\\', ['<lt>'] = '<' }
 local function help(s, actions)
   if s.help and api.nvim_win_is_valid(s.help) then return M.close_help(s) end
+  screen.dismiss(s)
   local lines = {}
   local section
   for _, action in ipairs(actions) do
@@ -86,11 +88,18 @@ local function help(s, actions)
   api.nvim_buf_set_lines(b, 0, -1, false, lines)
   bo.modifiable = false
   local win = api.nvim_open_win(b, true, {
-    relative = 'editor', style = 'minimal', border = 'rounded', zindex = 100,
-    width = width, height = height,
+    relative = 'editor',
+    style = 'minimal',
+    border = 'rounded',
+    zindex = 100,
+    width = width,
+    height = height,
     row = math.max(0, math.floor((vim.o.lines - vim.o.cmdheight - height - 2) / 2)),
     col = math.max(0, math.floor((vim.o.columns - width - 2) / 2)),
-    title = ' 快捷鍵 ', title_pos = 'center', footer = ' j/k 捲動  ? / Esc / q 關閉 ', footer_pos = 'center',
+    title = ' 快捷鍵 ',
+    title_pos = 'center',
+    footer = ' j/k 捲動  ? / Esc / q 關閉 ',
+    footer_pos = 'center',
   })
   s.help = win
   vim.wo[win][0].signcolumn = 'no'
@@ -104,7 +113,7 @@ local function help(s, actions)
   api.nvim_create_autocmd('WinLeave', { buffer = b, once = true, callback = vim.schedule_wrap(dismiss) })
 end
 
-function M.bind(s, video)
+function M.bind(s, video, target)
   local b = s.buf
   local actions = {}
   local function add(key, desc, fn, kind)
@@ -116,9 +125,13 @@ function M.bind(s, video)
   add('l', ('快進 %g 秒'):format(s.cfg.seek), function() video.seek(s.cfg.seek, b) end)
   add('t', '跳到指定時間（秒、分:秒、時:分:秒）', function() video.seek_to(nil, b) end)
   add('r', '從頭播放', function() video.restart(b) end)
-  add('<Esc>', '隱藏播放器', function() video.hide(b) end)
+  add('<Esc>', target and '退出全螢幕' or '隱藏播放器', function()
+    if s.full then video.exit_fullscreen(b) else video.hide(b) end
+  end)
   add('q', '停止並關閉播放器', function() video.stop(b) end)
   local step, alpha = s.cfg.zoom.step, s.cfg.alpha_step
+  add('f', '進入或退出全螢幕', function() video.toggle_fullscreen(b) end, '影片')
+  add('i', '顯示或隱藏播放資訊', function() video.toggle_info(b) end, '影片')
   add('<lt>', ('縮小畫面 %d 個百分點'):format(step), function() video.zoom(-step, b) end, '影片')
   add('>', ('放大畫面 %d 個百分點'):format(step), function() video.zoom(step, b) end, '影片')
   add('=', '還原為符合視窗大小', function() video.zoom(nil, b) end, '影片')
@@ -139,7 +152,7 @@ function M.bind(s, video)
   add('<Bslash>', '重設影音偏移', function() video.offset(nil, b) end, '影音同步')
   for _, action in ipairs(actions) do
     vim.keymap.set('n', action[1], action[3], {
-      buffer = b, silent = true, nowait = true, desc = action[2],
+      buffer = target or b, silent = true, nowait = true, desc = action[2],
     })
   end
 end

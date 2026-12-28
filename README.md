@@ -11,6 +11,8 @@
 
 純音訊模式由 mpv 播放，支援音樂標籤、內嵌專輯封面、播放進度條與音量控制
 
+看影片時按 `i` 隱藏播放資訊，再按 `f` 進入全螢幕。按 `f` 或 `Esc` 回到原本的視窗，再按 `i` 恢復資訊列
+
 播放時按 `?` 查看目前可用的快捷鍵，按 `t` 輸入目標時間。影片可用 `<`、`>` 縮放，用 `J`、`K` 調整解析度，用 `a`、`A` 調整不透明度
 
 ## 快速開始
@@ -102,6 +104,9 @@ unzip video-preview.nvim.zip -d "$dest"
 - `:AudioPreview`　指定音樂播放器，即使檔案包含影片也只播放聲音
 - `:VideoPreviewAudio`　單次開啟聲音，不改變預設值
 - `:VideoPreviewSilent`　單次強制無聲，不啟動 mpv，遇到純音訊檔會提示改用 AudioPreview
+- `:VideoPreviewMode normal`、`:VideoPreviewMode clean`、`:VideoPreviewMode fullscreen`　指定目前或最近使用的影片顯示模式，支援 Tab 補全
+- `:VideoPreviewFullscreen [buffer 編號]`　切換全螢幕
+- `:VideoPreviewInfo [buffer 編號]`　顯示或隱藏影片資訊列
 - `:VideoPreviewHide`　隱藏播放器，保留目前的播放或暫停狀態
 - `:VideoPreviewShow`　回到原本的播放器，顯示目前進度
 - `:VideoPreviewSeek [時間]`　跳到指定時間，省略時開啟輸入提示
@@ -118,6 +123,47 @@ unzip video-preview.nvim.zip -d "$dest"
 輸入路徑時可按 Tab 補全，省略路徑時使用目前緩衝區所對應的檔案
 
 建議直接傳入影片路徑，避免 Neovim 先把整部影片當成文字開啟
+
+## 三種影片顯示模式
+
+`display` 決定播放器開在哪個視窗，`mode` 決定影片在裡面怎麼顯示。兩者可以搭配使用，純音訊沿用音樂播放器介面
+
+| `mode` | 看到的內容 | 常用操作 |
+| --- | --- | --- |
+| `normal`（預設） | 第一行顯示時間、音量、縮放與檔名，影片在下方置中 | 按 `i` 進入 `clean` |
+| `clean` | 隱藏資訊列、行號、游標行列高亮與行尾的 `~`，影片可使用第一行。保留其他分割視窗及 Neovim 狀態列 | 按 `i` 回到 `normal` |
+| `fullscreen` | 用無邊框浮窗蓋住整個 Neovim，預設黑底、隱藏資訊列，保留影片比例 | 按 `i` 單獨切換全螢幕資訊列，按 `f` 或 `Esc` 回到進入前的模式 |
+
+例如要一邊寫程式一邊看影片，可以在設定裡指定以下兩項
+
+```lua
+require('video-preview').setup({
+  display = 'vsplit',
+  mode = 'clean',
+})
+```
+
+接著用 `:VideoPreviewAudio ~/Movies/demo.mov` 播放，按 `f` 暫時專心看片。即使在全螢幕按過 `i`，退出後也會回到原先的 `clean` 分割視窗。若要每次直接以全螢幕開啟，把 `mode` 改成 `'fullscreen'`
+
+- `normal` 和 `clean` 的選擇由同一播放器的所有視窗共用。其他播放器有自己的模式
+- 全螢幕覆蓋 Neovim 內部的分頁列、狀態列與分割區，不切換 macOS 或終端機應用程式的全螢幕狀態。若比例不同會留邊，按 `=` 可以還原到符合視窗的 100% 縮放
+- 全螢幕使用不列入 `:ls` 的記憶體 buffer，退出後自動移除。原播放器的 buffer 編號不變，預設沿用相同的 FFmpeg 與 mpv 程序，暫停中的影片也能切換
+- `Esc` 先關說明、再退全螢幕、最後隱藏播放器。直接執行 `:VideoPreviewHide` 會退出全螢幕並隱藏。全螢幕裡用 `:close` 或 `:q` 只關閉全螢幕浮窗，普通模式按 `q` 會停止該播放器
+- 切到另一個分頁或一般視窗會退出全螢幕。終端機改變大小時會重新置中。背景播放規則照常生效
+
+### 操作提示（OSD）
+
+預設在全螢幕操作時，右上角會短暫顯示暫停、時間、音量、靜音、影音偏移、縮放、解析度或不透明度。最後一次操作後 1.5 秒消失。提示不搶走鍵盤焦點，也不會縮小影片
+
+以下設定讓三種模式都在左下角顯示提示，持續 2 秒
+
+```lua
+require('video-preview').setup({
+  osd = { fullscreen_only = false, position = 'bottom_left', timeout = 2000 },
+})
+```
+
+提示使用 `VideoPreviewOSD` 高亮群組。顯示期間會把 Kitty 圖片放到文字下層，避免蓋住提示。若終端機的圖片疊放效果不理想，可設 `osd = { enabled = false }`，用 `i` 隨時查看資訊
 
 ## 管理多個播放器
 
@@ -176,7 +222,7 @@ require('video-preview').setup({
 :VideoPreviewStop 3
 ```
 
-`Esc` 或 Hide 會把該播放器從所有顯示它的視窗隱藏，保留播放狀態。普通視窗會切回其他文件，浮窗則會收起。Show 優先跳到已有的播放視窗，找不到時依原本的顯示方式重新開啟
+在一般或純影片模式按 `Esc`，或執行 Hide，會把該播放器從所有顯示它的視窗隱藏，保留播放狀態。普通視窗會切回其他文件，浮窗則會收起。Show 優先跳到已有的播放視窗，找不到時依原本的顯示方式重新開啟
 
 可自行加入全域快捷鍵
 
@@ -225,7 +271,9 @@ require('video-preview').setup({ audio = { cover = false } })
 - **l**　快進 5 秒
 - **t**　輸入播放時間
 - **r**　從頭重新播放
-- **Esc**　隱藏播放器並回到編輯區
+- **i**　影片切換 `normal` 與 `clean`，在全螢幕內切換資訊列
+- **f**　影片進入或退出全螢幕
+- **Esc**　全螢幕時回到上一個模式，其他情況隱藏播放器並回到編輯區
 - **q**　關閉預覽並停止影音程序
 
 暫停時按 h 或 l 會更新歌曲進度或影片影格，聲音保持暫停，按 Space 後從新位置繼續
@@ -266,7 +314,7 @@ require('video-preview').setup({ audio = { cover = false } })
 | `a`、`A` | 降低、提高影片不透明度 | 0% 至 100%，每次 10 個百分點 |
 | `0`（數字零） | 還原開啟時的不透明度 | 100% |
 
-畫面上方會顯示縮放比例、影格尺寸上限和不透明度。例如 `200%  1280×720  α70%` 表示放大兩倍、輸出最多 1280×720，影片有 30% 透明度
+開啟資訊列時，畫面上方會顯示縮放比例、影格尺寸上限和不透明度。例如 `200%  1280×720  α70%` 表示放大兩倍、輸出最多 1280×720，影片有 30% 透明度
 
 #### 只想放大畫面中央
 
@@ -307,7 +355,7 @@ require('video-preview').setup({ audio = { cover = false } })
 
 若先聽到聲音才看到嘴唇動，按右方括號讓聲音延後
 
-影片上方的狀態列會顯示音量或靜音狀態與偏移毫秒數，調整偏移會讓播放中的影片短暫重新定位
+影片的資訊列開啟時會顯示音量或靜音狀態與偏移毫秒數，調整偏移會讓播放中的影片短暫重新定位
 
 音量只影響本次預覽，不會修改系統音量，重新開啟影片時回到設定值
 
@@ -320,6 +368,22 @@ require('video-preview').setup({ audio = { cover = false } })
 ```lua
 require('video-preview').setup({
   display = 'buffer',
+  mode = 'normal',
+  show_info = true,
+  fullscreen = {
+    initial = false,
+    show_info = false,
+    background = '#000000',
+    preserve_zoom = true,
+    hide_cmdline = true,
+    zindex = 90,
+  },
+  osd = {
+    enabled = true,
+    timeout = 1500,
+    position = 'top_right',
+    fullscreen_only = true,
+  },
   lifecycle = 'window',
   background = { video = 'audio', audio = 'continue' },
   ffmpeg = 'ffmpeg',
@@ -367,6 +431,23 @@ require('video-preview').setup({
 ```
 
 浮窗也使用列在 `:ls` 的 buffer。用 `:b` 仍可在一般視窗顯示同一個播放器。若要同時看多部影片，建議使用分割視窗，避免浮窗互相遮擋
+
+### 初始模式與全螢幕設定
+
+建議直接用 `mode`。若省略它，也可以用 `show_info = false` 預設開啟 `clean`，或用 `fullscreen.initial = true` 直接全螢幕。明確指定的 `mode` 優先。以全螢幕開啟時，`show_info` 決定退出後回到 `normal`（true）或 `clean`（false）
+
+| 設定 | 用途 |
+| --- | --- |
+| `fullscreen.show_info` | 每次進入全螢幕時是否顯示資訊列。按 `i` 只改變這次的顯示 |
+| `fullscreen.background` | 背景色使用 `#RRGGBB`，例如 `'#101820'`。建議啟用終端機真彩色 |
+| `fullscreen.preserve_zoom` | 預設沿用目前縮放，退出後也保留調整。設為 false 時，進入改為 100%，退出恢復先前比例。涉及超過 100% 的裁切變動時，FFmpeg 需要重新取圖 |
+| `fullscreen.hide_cmdline` | 預設暫時將該分頁的 `cmdheight` 設成 0，退出時還原。若命令列或輸入插件有相容性問題，設為 false 保留原本高度 |
+| `fullscreen.zindex` | 浮窗層級，整數 1 到 98。預設 90，在說明視窗下方。層級太低可能被其他浮窗遮住 |
+| `osd.enabled`、`osd.fullscreen_only` | 控制是否顯示提示，以及是否只在全螢幕顯示 |
+| `osd.timeout` | 顯示時間，以正整數毫秒設定 |
+| `osd.position` | `top_left`、`top_right`、`bottom_left` 或 `bottom_right` |
+
+插件不會修改全域 `laststatus`、`showtabline` 或 `lazyredraw`。若編輯器設定了全域 `winbar`，`clean` 會隱藏該列文字，Neovim 仍可能保留一行高度
 
 ### 背景播放
 
@@ -504,6 +585,34 @@ if s and s.audio.ready then
 end
 ```
 
+### 從 Lua 控制顯示模式
+
+```lua
+local video = require('video-preview')
+local ok, buf = video.open('~/Movies/demo.mp4', {
+  display = 'vsplit',
+  mode = 'clean',
+  audio = true,
+})
+if not ok then return end
+
+-- 以下各行可獨立呼叫，省略 buf 時使用目前或最近的播放器
+-- video.set_mode('normal', buf)
+-- video.set_mode('clean', buf)
+-- video.set_mode('fullscreen', buf)
+-- video.enter_fullscreen(buf)
+-- video.exit_fullscreen(buf)
+-- video.toggle_fullscreen(buf)
+-- video.toggle_info(buf)
+vim.print(video.status(buf).mode)
+```
+
+單次開啟時也可用 `video.open(path, { fullscreen = true })`。單次 `mode` 優先於單次 `fullscreen`，兩者都優先於 setup。對隱藏中的影片呼叫 `enter_fullscreen` 會先將播放器帶回前景
+
+`status()` 的 `mode` 會是 `normal`、`clean` 或 `fullscreen`，`fullscreen` 與 `show_info` 分別表示目前是否全螢幕及是否顯示資訊列。全螢幕時 `win` 和 `wins` 指向全螢幕浮窗，`buf` 仍為原播放器編號。可從浮窗直接用 `video.status(0)` 查詢
+
+### 調整時間與影像
+
 以下函式可以直接指定時間或調整影片。函式依序列出各項用法，可依需求個別呼叫
 
 ```lua
@@ -639,6 +748,7 @@ nvim --clean -i NONE -l tests/audio.lua "$HOME/Movies/demo.mov" "$HOME/Movies/si
 nvim --clean -i NONE -l tests/music.lua "$HOME/Music/cover.m4a" "$HOME/Music/audio-only.mp4"
 nvim --clean -i NONE -l tests/buffers.lua "$HOME/Movies/demo.mov" "$HOME/Music/audio-only.mp4"
 nvim --clean -i NONE -l tests/controls.lua "$HOME/Movies/demo.mov" "$HOME/Music/audio-only.mp4"
+nvim --clean -i NONE -l tests/modes.lua "$HOME/Movies/demo.mov" "$HOME/Music/audio-only.mp4"
 ```
 
 `tests/render.lua` 使用 FFmpeg 內建測試圖，驗證中央裁切、PNG 尺寸及實際像素的 Alpha 值。若要加測 8K 單張影格，可執行下列指令，這項測試不需要外部影片，也不會傳送圖片到終端機
@@ -648,6 +758,8 @@ nvim --clean -i NONE -l tests/render.lua 8k
 ```
 
 播放測試需要 FFmpeg 與 ffprobe，音訊測試另需 mpv
+
+`tests/modes.lua` 檢查模式切換、資訊列、OSD 計時與疊放、分割視窗還原、終端機大小變化、播放進度、程序數量、命令列高度與關閉清理。手動確認時可在 Ghostty 或 kitty 內依序按 `i`、`f`、`Space`、`i`、`Esc`，應回到已暫停且沒有資訊列的原視窗
 
 快捷鍵測試會確認 signcolumn、說明視窗、時間輸入、實際 PNG 像素、縮放、不透明度、影音程序與播放器隔離。其他測試包含多播放器並行、相同檔案重複開啟、同一 buffer 多視窗、兩種生命週期、浮窗、讀取時隱藏、切換視窗與分頁、背景播放與暫停、還原影格及封面、停止後釋放子程序
 

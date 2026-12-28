@@ -75,11 +75,13 @@ end
 local function cmd(name, file)
   vim.cmd(name .. ' ' .. vim.fn.fnameescape(file))
 end
-local mixed = media.describe({ streams = {
-  { index = 0, codec_type = 'audio' },
-  { index = 1, codec_type = 'video', disposition = { attached_pic = 1 } },
-  { index = 2, codec_type = 'video' },
-}})
+local mixed = media.describe({
+  streams = {
+    { index = 0, codec_type = 'audio' },
+    { index = 1, codec_type = 'video', disposition = { attached_pic = 1 } },
+    { index = 2, codec_type = 'video' },
+  }
+})
 assert(mixed.video and mixed.audio and mixed.cover == 1)
 assert(media.tags({ TITLE = '  歌名\n測試  ' }).title == '歌名 測試')
 m.setup({ check_terminal = false })
@@ -171,8 +173,11 @@ assert(m.open(tagged))
 wait(active, 'cover disabled')
 assert(not m.status().cover and n == covers)
 finish()
-m.setup({ ffprobe = false, ffmpeg = 'missing-ffmpeg',
-  audio = { volume_min = 10, volume_max = 55, volume_step = 3 } })
+m.setup({
+  ffprobe = false,
+  ffmpeg = 'missing-ffmpeg',
+  audio = { volume_min = 10, volume_max = 55, volume_step = 3 }
+})
 cmd('AudioPreview', plain)
 wait(function(x) return active(x) and x.duration end, 'mpv only')
 local a = m.status().audio

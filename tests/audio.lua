@@ -166,7 +166,11 @@ check_sync(-0.5)
 key('<Bslash>')
 rolling()
 check_sync(0)
-for _ = 1, 4 do key('l') key('h') key('r') end
+for _ = 1, 4 do
+  key('l')
+  key('h')
+  key('r')
+end
 rolling()
 assert(count == 1)
 assert(video.status().duration > 7, '請使用長度超過 7 秒的影片')
@@ -179,9 +183,12 @@ key('q')
 clean()
 print('PASS signed offsets, repeated seeks, EOF, replay, process cleanup')
 
-video.setup({ check_terminal = false, audio = {
-  enabled = true, volume = 35, muted = true, volume_min = 30, volume_max = 145, volume_step = 7,
-} })
+video.setup({
+  check_terminal = false,
+  audio = {
+    enabled = true, volume = 35, muted = true, volume_min = 30, volume_max = 145, volume_step = 7,
+  }
+})
 open('VideoPreviewSilent', av)
 wait(function() return video.status().position > 0 end, 'forced silent')
 assert(count == 1)

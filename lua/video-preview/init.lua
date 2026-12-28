@@ -3,16 +3,27 @@ local media = require('video-preview.media')
 local Audio = require('video-preview.audio')
 local view = require('video-preview.view')
 local controls = require('video-preview.controls')
+local screen = require('video-preview.screen')
+local clock = require('video-preview.player').clock
 local M = {}
 local api, uv = vim.api, vim.uv
 local players, sequence = {}, 0
 local modes = { buffer = true, split = true, vsplit = true, tab = true, float = true }
 local refresh
+local function owner(buf)
+  return players[buf] or screen.owner(buf)
+end
+
+local function check_mode(mode)
+  assert(mode == 'normal' or mode == 'clean' or mode == 'fullscreen',
+    'mode 須為 normal、clean 或 fullscreen')
+  return mode
+end
 
 local function resolve(buf)
   if buf == 0 then buf = api.nvim_get_current_buf() end
-  if buf ~= nil then return players[buf] end
-  local here = players[api.nvim_get_current_buf()]
+  if buf ~= nil then return owner(buf) end
+  local here = owner(api.nvim_get_current_buf())
   if here then return here end
   local recent
   for _, s in pairs(players) do
@@ -27,17 +38,45 @@ local function touch(s)
 end
 
 local defaults = {
-  display = 'buffer', lifecycle = 'window',
+  display = 'buffer',
+  lifecycle = 'window',
+  mode = 'normal',
+  show_info = true,
+  fullscreen = {
+    initial = false,
+    show_info = false,
+    background = '#000000',
+    preserve_zoom = true,
+    hide_cmdline = true,
+    zindex = 90,
+  },
+  osd = { enabled = true, timeout = 1500, position = 'top_right', fullscreen_only = true },
   background = { video = 'audio', audio = 'continue' },
-  ffmpeg = 'ffmpeg', ffprobe = 'ffprobe', fps = 15, width = 640, height = 360,
-  max_width = 7680, max_height = 4320,
+  ffmpeg = 'ffmpeg',
+  ffprobe = 'ffprobe',
+  fps = 15,
+  width = 640,
+  height = 360,
+  max_width = 7680,
+  max_height = 4320,
   zoom = { min = 5, max = 400, step = 10, initial = 100 },
-  alpha = 100, alpha_step = 10,
-  seek = 5, cell_ratio = 2, check_terminal = true,
+  alpha = 100,
+  alpha_step = 10,
+  seek = 5,
+  cell_ratio = 2,
+  check_terminal = true,
   audio = {
-    enabled = false, backend = 'mpv', mpv = 'mpv', volume = 80,
-    volume_min = 0, volume_max = 100, volume_step = 5,
-    muted = false, delay = 0, fallback = true, cover = true,
+    enabled = false,
+    backend = 'mpv',
+    mpv = 'mpv',
+    volume = 80,
+    volume_min = 0,
+    volume_max = 100,
+    volume_step = 5,
+    muted = false,
+    delay = 0,
+    fallback = true,
+    cover = true,
   },
 }
 local config = defaults
@@ -62,7 +101,30 @@ function M.setup(opts)
   for k in pairs(opts.zoom or {}) do
     assert(defaults.zoom[k] ~= nil, 'video-preview 未知縮放設定 ' .. tostring(k))
   end
+  for _, key in ipairs({ 'fullscreen', 'osd' }) do
+    if opts[key] ~= nil then vim.validate(key, opts[key], 'table') end
+    for k in pairs(opts[key] or {}) do
+      assert(defaults[key][k] ~= nil, 'video-preview 未知設定 ' .. key .. '.' .. tostring(k))
+    end
+  end
   local cfg = vim.tbl_deep_extend('force', defaults, opts)
+  vim.validate('show_info', cfg.show_info, 'boolean')
+  for _, key in ipairs({ 'initial', 'show_info', 'preserve_zoom', 'hide_cmdline' }) do
+    vim.validate('fullscreen.' .. key, cfg.fullscreen[key], 'boolean')
+  end
+  for _, key in ipairs({ 'enabled', 'fullscreen_only' }) do
+    vim.validate('osd.' .. key, cfg.osd[key], 'boolean')
+  end
+  local bg = cfg.fullscreen.background
+  assert(type(bg) == 'string' and bg:match('^#%x%x%x%x%x%x$'), 'fullscreen.background 須為 #RRGGBB')
+  assert(vim.tbl_contains({ 'top_left', 'top_right', 'bottom_left', 'bottom_right' }, cfg.osd.position),
+    '不支援的 osd.position')
+  if opts.mode == nil then
+    cfg.mode = cfg.fullscreen.initial and 'fullscreen' or (cfg.show_info and 'normal' or 'clean')
+  end
+  check_mode(cfg.mode)
+  if cfg.mode ~= 'fullscreen' then cfg.show_info = cfg.mode == 'normal' end
+  cfg.fullscreen.initial = cfg.mode == 'fullscreen'
   assert(modes[cfg.display], 'display 須為 buffer、split、vsplit、tab 或 float')
   assert(cfg.lifecycle == 'window' or cfg.lifecycle == 'buffer', 'lifecycle 須為 window 或 buffer')
   vim.validate('background', cfg.background, 'table')
@@ -83,6 +145,8 @@ function M.setup(opts)
     assert(type(x) == 'number' and x >= lo and x <= hi and (not integer or x % 1 == 0),
       ('video-preview %s 設定值不合法'):format(key))
   end
+  check('zindex', 1, 98, true, cfg.fullscreen)
+  check('timeout', 1, 2147483647, true, cfg.osd)
   check('volume_min', 0, 999, true, a)
   check('volume_max', 1, 1000, true, a)
   assert(a.volume_min < a.volume_max, 'audio.volume_min 須小於 audio.volume_max')
@@ -132,8 +196,11 @@ local function close(s, deferred)
   if s.probe then s.probe:close() end
   if s.cover_job then s.cover_job:close() end
   if s.tick then s.tick:close() end
-  if deferred then vim.schedule(function() controls.close_help(s) end)
-  else controls.close_help(s) end
+  if deferred then
+    vim.schedule(function() controls.close_help(s) end)
+  else
+    controls.close_help(s)
+  end
   view.destroy(s, deferred)
 end
 
@@ -148,6 +215,9 @@ end
 function M.hide(buf)
   local s = resolve(buf)
   if s then
+    controls.close_help(s)
+    if s.full then M.exit_fullscreen(s.buf) end
+    screen.dismiss(s)
     view.hide(s, players)
     refresh()
   end
@@ -179,8 +249,11 @@ end
 local function advance(s)
   if not s.idle or s.paused then return end
   local at
-  if s.audio then at = s.audio:clock()
-  else at = s.anchor_pos + (uv.hrtime() - s.anchor_time) / 1e9 end
+  if s.audio then
+    at = s.audio:clock()
+  else
+    at = s.anchor_pos + (uv.hrtime() - s.anchor_time) / 1e9
+  end
   if not at then return end
   s.pos = math.max(0, at)
   if s.duration and s.pos >= s.duration then
@@ -329,9 +402,20 @@ local function audio_error(s, reason)
     close(s)
     return warn(reason)
   end
-  if s.ended or s.paused then view.status(s)
-  else play(s, s.pos, false) end
+  if s.ended or s.paused then
+    view.status(s)
+  else
+    play(s, s.pos, false)
+  end
   return true
+end
+
+local function flash(s, msg)
+  screen.flash(s, msg, view.layout)
+end
+
+local function flash_time(s)
+  flash(s, clock(s.pos) .. ' / ' .. clock(s.duration))
 end
 
 function M.toggle(buf)
@@ -351,6 +435,7 @@ function M.toggle(buf)
   else
     play(s, s.pos, true)
   end
+  flash(s, s.paused and '暫停' or '播放')
 end
 
 function M.seek(delta, buf)
@@ -359,6 +444,7 @@ function M.seek(delta, buf)
   advance(s)
   assert(type(delta) == 'number' and math.abs(delta) < math.huge, '請指定秒數')
   play(s, s.pos + delta, s.paused)
+  flash_time(s)
 end
 
 function M.seek_to(value, buf)
@@ -366,7 +452,15 @@ function M.seek_to(value, buf)
   if not s then return warn('找不到播放器') end
   if value == nil then
     -- vim.ui.input may complete asynchronously, after a buffer switch.
+    if s.full then
+      s.input = true
+      view.layout(s)
+    end
     vim.ui.input({ prompt = '跳到時間（秒、分:秒、時:分:秒） ' }, function(input)
+      if s.input then
+        s.input = nil
+        view.layout(s)
+      end
       if not s.closed and input and vim.trim(input) ~= '' then M.seek_to(input, s.buf) end
     end)
     return true
@@ -376,6 +470,7 @@ function M.seek_to(value, buf)
   if s.duration and at > s.duration then return warn('指定時間超過媒體長度') end
   local final = s.kind == 'video' and at == s.duration
   play(s, at, s.paused or final, false, final)
+  flash_time(s)
   return true
 end
 
@@ -398,9 +493,13 @@ function M.zoom(delta, buf)
   local z, old = s.cfg.zoom, s.zoom
   s.zoom = percent(old, delta, 100, z.min, z.max)
   if old ~= s.zoom then
-    if math.max(old, s.zoom) > 100 then refresh_video(s)
-    else view.layout(s) end
+    if math.max(old, s.zoom) > 100 then
+      refresh_video(s)
+    else
+      view.layout(s)
+    end
   end
+  flash(s, ('縮放 %d%%'):format(s.zoom))
   return s.zoom
 end
 
@@ -410,6 +509,7 @@ function M.alpha(delta, buf)
   local old = s.alpha
   s.alpha = percent(old, delta, s.cfg.alpha, 0, 100)
   if old ~= s.alpha then refresh_video(s) end
+  flash(s, ('不透明度 %d%%'):format(s.alpha))
   return s.alpha
 end
 
@@ -423,6 +523,7 @@ function M.quality(delta, buf)
     s.level, s.cfg.width, s.cfg.height = level, size.width, size.height
     refresh_video(s)
   end
+  flash(s, ('解析度 %d×%d'):format(s.cfg.width, s.cfg.height))
   return s.cfg.width, s.cfg.height
 end
 
@@ -431,6 +532,7 @@ function M.restart(buf)
   if s then
     s.auto_paused = false
     play(s, 0, false)
+    flash_time(s)
   end
 end
 
@@ -439,6 +541,7 @@ function M.mute(buf)
   if not s or not s.audio then return end
   s.muted = not s.muted
   s.audio:set('mute', s.muted)
+  flash(s, s.muted and '靜音' or ('音量 %d%%'):format(s.volume))
   view.status(s)
 end
 
@@ -449,6 +552,7 @@ function M.volume(delta, buf)
   local a = s.cfg.audio
   s.volume = math.max(a.volume_min, math.min(a.volume_max, s.volume + delta))
   s.audio:set('volume', s.volume)
+  flash(s, ('音量 %d%%%s'):format(s.volume, s.muted and '（靜音）' or ''))
   view.status(s)
 end
 
@@ -460,6 +564,73 @@ function M.offset(delta, buf)
   assert(delta == nil or (type(delta) == 'number' and delta % 1 == 0), '請指定整數毫秒')
   s.delay = delta and math.max(-5000, math.min(5000, s.delay + delta)) or 0
   if not s.paused then play(s, s.pos, false) else view.status(s) end
+  flash(s, ('影音偏移 %+d ms'):format(s.delay))
+end
+
+-- Only a change to the source crop needs new frames. The default
+-- fullscreen path only changes the placement of the current frame.
+local function screen_zoom(s, zoom)
+  if not zoom or zoom == s.zoom then return end
+  local old = s.zoom
+  s.zoom = zoom
+  if s.kind == 'video' and math.max(old, zoom) > 100 then refresh_video(s) end
+end
+
+local function leave(s)
+  s.input = nil
+  screen_zoom(s, screen.leave(s))
+end
+
+function M.set_mode(mode, buf)
+  check_mode(mode)
+  local s = resolve(buf)
+  if not s or s.closed or s.kind == 'audio' or s.force_audio then return false end
+  if mode == screen.mode(s) then return true end
+  controls.close_help(s)
+  screen.dismiss(s)
+  if mode == 'fullscreen' then
+    -- Keep only one active fullscreen presentation.
+    for _, other in pairs(players) do
+      if other.full then leave(other) end
+    end
+    view.focus(s)
+    refresh()
+    if s.closed or s.hidden then return false end
+    screen.enter(s, function(b) controls.bind(s, M, b) end)
+    if not s.cfg.fullscreen.preserve_zoom then screen_zoom(s, 100) end
+  else
+    s.base_mode = mode
+    if s.full then leave(s) end
+  end
+  refresh()
+  return true
+end
+
+function M.enter_fullscreen(buf)
+  return M.set_mode('fullscreen', buf)
+end
+
+function M.exit_fullscreen(buf)
+  local s = resolve(buf)
+  if not s or not s.full then return false end
+  return M.set_mode(s.base_mode, s.buf)
+end
+
+function M.toggle_fullscreen(buf)
+  local s = resolve(buf)
+  if not s then return false end
+  if s.full then return M.exit_fullscreen(s.buf) end
+  return M.enter_fullscreen(s.buf)
+end
+
+function M.toggle_info(buf)
+  local s = resolve(buf)
+  if not s or s.kind == 'audio' or s.force_audio then return false end
+  if not s.full then return M.set_mode(s.base_mode == 'clean' and 'normal' or 'clean', s.buf) end
+  s.full.info = not s.full.info
+  screen.dismiss(s)
+  view.layout(s)
+  return true
 end
 
 function M.status(buf)
@@ -473,22 +644,41 @@ function M.status(buf)
   end
   table.sort(wins)
   return {
-    wins = wins, decoding = s.cancel ~= nil, display = s.display, lifecycle = s.cfg.lifecycle,
-    path = s.path, position = s.pos, duration = s.duration, kind = s.kind,
-    title = s.tags.title or s.name, artist = s.tags.artist, album = s.tags.album,
+    mode = screen.mode(s),
+    fullscreen = s.full ~= nil,
+    show_info = screen.info(s),
+    wins = wins,
+    decoding = s.cancel ~= nil,
+    display = s.display,
+    lifecycle = s.cfg.lifecycle,
+    path = s.path,
+    position = s.pos,
+    duration = s.duration,
+    kind = s.kind,
+    title = s.tags.title or s.name,
+    artist = s.tags.artist,
+    album = s.tags.album,
     cover = cover,
     alpha = s.kind == 'video' and s.alpha or nil,
     zoom = s.kind == 'video' and s.zoom or nil,
     width = s.kind == 'video' and s.cfg.width or nil,
     height = s.kind == 'video' and s.cfg.height or nil,
     hidden = s.hidden,
-    paused = s.paused, ended = s.ended, win = s.win, buf = s.buf,
+    paused = s.paused,
+    ended = s.ended,
+    win = s.win,
+    buf = s.buf,
     audio = {
-      enabled = s.audio ~= nil, ready = s.audio ~= nil and s.audio.loaded == true,
-      muted = s.muted, volume = s.volume, delay = s.delay,
-      volume_min = s.cfg.audio.volume_min, volume_max = s.cfg.audio.volume_max,
+      enabled = s.audio ~= nil,
+      ready = s.audio ~= nil and s.audio.loaded == true,
+      muted = s.muted,
+      volume = s.volume,
+      delay = s.delay,
+      volume_min = s.cfg.audio.volume_min,
+      volume_max = s.cfg.audio.volume_max,
       volume_step = s.cfg.audio.volume_step,
-      pts = s.audio and s.audio.pts or nil, error = s.audio_error,
+      pts = s.audio and s.audio.pts or nil,
+      error = s.audio_error,
     },
   }
 end
@@ -537,9 +727,17 @@ local function begin(s, info)
     if s.closed then return false end
     if not supported then return fail('影片需要支援 Kitty 圖形協定的終端機') end
   end
+  if solo and (s.full or s.base_mode == 'clean') then
+    if s.full then leave(s) end
+    s.base_mode = 'normal'
+    refresh()
+  end
   s.kind = solo and 'audio' or 'video'
-  if solo then s.duration = info.audio_duration or info.duration
-  else s.duration = info.video_duration or info.duration end
+  if solo then
+    s.duration = info.audio_duration or info.duration
+  else
+    s.duration = info.video_duration or info.duration
+  end
   if solo then s.delay = 0 end
   if s.hidden and s.cfg.background[s.kind] == 'pause' and not s.paused then
     s.auto_paused, s.paused = true, true
@@ -569,10 +767,15 @@ local queued, resizing = false, false
 refresh = function()
   -- Kitty placements use screen coordinates. Suppress an image under a
   -- foreground float (for example a buffer picker) until it closes.
+  for _, s in pairs(players) do
+    if s.full then
+      if screen.valid(s) then screen.resize(s) else leave(s) end
+    end
+  end
   local visible, floats, windows = {}, {}, api.nvim_tabpage_list_wins(0)
   for _, win in ipairs(windows) do
     local cfg = api.nvim_win_get_config(win)
-    if cfg.relative ~= '' and not cfg.hide then
+    if cfg.relative ~= '' and not cfg.hide and not screen.is_overlay(win) then
       local info = vim.fn.getwininfo(win)[1]
       floats[#floats + 1] = { win = win, z = cfg.zindex or 50, info = info }
     end
@@ -592,9 +795,10 @@ refresh = function()
   end
   for _, win in ipairs(windows) do
     local buf = api.nvim_win_get_buf(win)
-    if players[buf] and not api.nvim_win_get_config(win).hide then
-      visible[buf] = visible[buf] or {}
-      visible[buf][win] = covered(win)
+    local s = owner(buf)
+    if s and (not s.full or s.full.win == win) and not api.nvim_win_get_config(win).hide then
+      visible[s.buf] = visible[s.buf] or {}
+      visible[s.buf][win] = covered(win)
     end
   end
   for _, s in ipairs(vim.tbl_values(players)) do
@@ -617,9 +821,19 @@ end
 local group = api.nvim_create_augroup('VideoPreviewBuffers', { clear = true })
 api.nvim_create_autocmd({ 'BufEnter', 'WinEnter', 'BufWinEnter', 'BufWinLeave',
   'WinResized', 'WinScrolled', 'TabEnter', 'TabClosed', 'WinNew', 'VimResized' }, {
-  group = group, callback = function(e)
+  group = group,
+  callback = function(e)
     if not next(players) then return end
     if e.event == 'VimResized' then resizing = true end
+    if e.event == 'WinNew' then
+      -- A split created while clean inherits the stripped window options.
+      -- Both halves must be able to return to the parent's original values.
+      local s = players[e.buf]
+      if s and not s.full and s.base_mode == 'clean' and api.nvim_win_get_config(e.win).relative == '' then
+        local parent = vim.fn.win_getid(vim.fn.winnr('#'))
+        if s.saved[parent] then s.saved[e.win] = vim.deepcopy(s.saved[parent]) end
+      end
+    end
     if e.event == 'WinEnter' or e.event == 'BufEnter' then
       local s = resolve(0)
       if s then touch(s) end
@@ -627,15 +841,38 @@ api.nvim_create_autocmd({ 'BufEnter', 'WinEnter', 'BufWinEnter', 'BufWinLeave',
     schedule_refresh()
   end,
 })
+api.nvim_create_autocmd('TabLeave', {
+  group = group,
+  callback = function()
+    for _, s in pairs(players) do
+      if s.full then
+        s.full.departed = true
+        screen.restore_cmdline(s)
+      end
+    end
+  end,
+})
+api.nvim_create_autocmd('BufWinLeave', {
+  group = group,
+  callback = function(e)
+    local s = players[e.buf]
+    if s then screen.restore(s, e.win) end
+  end,
+})
 api.nvim_create_autocmd('WinClosed', {
-  group = group, callback = function(e)
+  group = group,
+  callback = function(e)
     local win = tonumber(e.match)
     if not api.nvim_win_is_valid(win) then return end
+    for _, session in pairs(players) do session.saved[win] = nil end
     local s = players[api.nvim_win_get_buf(win)]
     if s and not s.hiding and s.cfg.lifecycle == 'window' then
       local last = true
       for _, other in ipairs(vim.fn.win_findbuf(s.buf)) do
-        if other ~= win then last = false break end
+        if other ~= win then
+          last = false
+          break
+        end
       end
       if last then close(s, true) end
     end
@@ -643,13 +880,15 @@ api.nvim_create_autocmd('WinClosed', {
   end,
 })
 api.nvim_create_autocmd({ 'BufUnload', 'BufDelete', 'BufWipeout' }, {
-  group = group, callback = function(e)
+  group = group,
+  callback = function(e)
     local s = players[e.buf]
     if s and not s.creating then close(s, true) end
   end,
 })
 api.nvim_create_autocmd('VimLeavePre', {
-  group = group, callback = function()
+  group = group,
+  callback = function()
     for _, s in ipairs(vim.tbl_values(players)) do close(s, true) end
   end,
 })
@@ -662,7 +901,9 @@ function M.open(path, opts)
   if opts.audio_only ~= nil then vim.validate('audio_only', opts.audio_only, 'boolean') end
   if vim.fn.has('nvim-0.13') == 0 then return warn('需要 Neovim 0.13 以上') end
   if (opts.audio_only or (sound and not config.audio.fallback))
-      and vim.fn.executable(config.audio.mpv) ~= 1 then return warn('找不到 mpv') end
+      and vim.fn.executable(config.audio.mpv) ~= 1 then
+    return warn('找不到 mpv')
+  end
   if not path or path == '' then
     local here = resolve(0)
     path = here and here.path or api.nvim_buf_get_name(0)
@@ -673,17 +914,51 @@ function M.open(path, opts)
   if not stat or stat.type ~= 'file' or vim.fn.filereadable(path) ~= 1 then
     return warn('找不到可讀取的本機檔案 ' .. path)
   end
+  local mode = config.mode
+  if opts.fullscreen ~= nil then
+    vim.validate('fullscreen', opts.fullscreen, 'boolean')
+    if opts.fullscreen then
+      mode = 'fullscreen'
+    elseif mode == 'fullscreen' then
+      mode = config.show_info and 'normal' or 'clean'
+    end
+  end
+  if opts.mode ~= nil then mode = check_mode(opts.mode) end
+  if opts.audio_only then mode = 'normal' end
   local display = opts.display or config.display
   assert(modes[display], '不支援的顯示方式')
+  local current = resolve(0)
+  if current and current.full then M.exit_fullscreen(current.buf) end
   local buf = api.nvim_create_buf(true, true)
   local levels, base = controls.resolutions(config.width, config.height, config.max_width, config.max_height)
   local s = {
-    buf = buf, display = display, views = {}, creating = true,
-    path = path, name = vim.fs.basename(path):gsub('%c', ' '),
-    zoom = config.zoom.initial, alpha = config.alpha, levels = levels, base_level = base, level = base,
-    pos = 0, cfg = vim.deepcopy(config), serial = 0, kind = 'loading', tags = {}, hidden = false,
-    paused = false, ended = false, sound = sound, override = opts.audio, force_audio = opts.audio_only,
-    muted = config.audio.muted, volume = config.audio.volume, delay = config.audio.delay,
+    buf = buf,
+    display = display,
+    views = {},
+    creating = true,
+    saved = {},
+    base_mode = mode == 'fullscreen' and (config.show_info and 'normal' or 'clean') or mode,
+    path = path,
+    name = vim.fs.basename(path):gsub('%c', ' '),
+    zoom = config.zoom.initial,
+    alpha = config.alpha,
+    levels = levels,
+    base_level = base,
+    level = base,
+    pos = 0,
+    cfg = vim.deepcopy(config),
+    serial = 0,
+    kind = 'loading',
+    tags = {},
+    hidden = false,
+    paused = false,
+    ended = false,
+    sound = sound,
+    override = opts.audio,
+    force_audio = opts.audio_only,
+    muted = config.audio.muted,
+    volume = config.audio.volume,
+    delay = config.audio.delay,
   }
   players[buf] = s
   touch(s)
@@ -693,6 +968,7 @@ function M.open(path, opts)
     s.creating = false
     refresh()
     if s.closed then return false end
+    if mode == 'fullscreen' then M.enter_fullscreen(buf) end
     s.probe = media.probe(path, s.cfg, function(info)
       if s.closed then return end
       s.probe = nil

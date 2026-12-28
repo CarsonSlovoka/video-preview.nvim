@@ -18,10 +18,12 @@ vim.system = function(cmd, opts, ...)
   local audio = name == 'mpv'
   assert(cmd[#cmd] == (audio and '--version' or '-version'))
   local line = audio and 'mpv ' .. mpv_version or name .. ' version 7.1'
-  return { wait = function(_, timeout)
-    assert(timeout and timeout > 0)
-    return { code = 0, stdout = line .. '\n' }
-  end }
+  return {
+    wait = function(_, timeout)
+      assert(timeout and timeout > 0)
+      return { code = 0, stdout = line .. '\n' }
+    end
+  }
 end
 
 local function check()
@@ -71,8 +73,11 @@ has('未能確認 Kitty')
 img.set = nil
 has = check()
 has('缺少 vim.ui.img.set')
-video.setup({ ffmpeg = paths.ffmpeg, ffprobe = false,
-  audio = { enabled = true, fallback = false, mpv = '/missing/mpv' } })
+video.setup({
+  ffmpeg = paths.ffmpeg,
+  ffprobe = false,
+  audio = { enabled = true, fallback = false, mpv = '/missing/mpv' }
+})
 has = check()
 has('ERROR 找不到 mpv')
 api.nvim_list_uis = uis

@@ -5,9 +5,13 @@ local function command(name, audio, solo, desc)
   vim.api.nvim_create_user_command(name, function(args)
     local mods = args.smods
     local display
-    if mods.tab >= 0 then display = 'tab'
-    elseif mods.vertical then display = 'vsplit'
-    elseif mods.horizontal or mods.split ~= '' then display = 'split' end
+    if mods.tab >= 0 then
+      display = 'tab'
+    elseif mods.vertical then
+      display = 'vsplit'
+    elseif mods.horizontal or mods.split ~= '' then
+      display = 'split'
+    end
     require('video-preview').open(args.fargs[1], {
       audio = audio, audio_only = solo, display = display,
     })
@@ -58,5 +62,18 @@ vim.api.nvim_create_autocmd({ 'FileType', 'BufWinEnter', 'WinEnter' }, {
   group = vim.api.nvim_create_augroup('VideoPreviewOptions', { clear = true }),
   callback = function()
     if vim.bo.filetype == 'videopreview' then vim.wo[0][0].signcolumn = 'no' end
+  end,
+})
+
+control('Fullscreen', 'toggle_fullscreen', '切換全螢幕')
+control('Info', 'toggle_info', '顯示或隱藏播放資訊')
+vim.api.nvim_create_user_command('VideoPreviewMode', function(args)
+  require('video-preview').set_mode(args.args)
+end, {
+  nargs = 1,
+  desc = '切換影片顯示模式',
+  complete = function(prefix)
+    return vim.tbl_filter(function(name) return vim.startswith(name, prefix) end,
+      { 'normal', 'clean', 'fullscreen' })
   end,
 })

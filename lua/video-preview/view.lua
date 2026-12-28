@@ -1,19 +1,26 @@
 -- A player owns a listed buffer. Windows are replaceable views of that buffer.
 local api = vim.api
 local player = require('video-preview.player')
+local screen = require('video-preview.screen')
 local M = {}
 
 local function geometry(s)
   local music = s.kind == 'audio'
+  local clean = not music and s.base_mode == 'clean'
   local w = math.max(1, math.min(vim.o.columns - 4, math.floor(vim.o.columns * 0.84)))
   local h = math.max(1, math.min(vim.o.lines - vim.o.cmdheight - 4, math.floor(vim.o.lines * 0.8)))
   if music then w, h = math.min(w, 72), math.min(h, s.art and 25 or 10) end
   return {
-    relative = 'editor', width = w, height = h, border = 'rounded',
+    relative = 'editor',
+    width = w,
+    height = h,
+    border = 'rounded',
     row = math.max(0, math.floor((vim.o.lines - vim.o.cmdheight - h - 2) / 2)),
     col = math.max(0, math.floor((vim.o.columns - w - 2) / 2)),
-    title = ' ' .. s.name .. ' ', title_pos = 'center',
-    footer = ' Space 暫停/繼續  t 跳轉  ? 快捷鍵  Esc 隱藏  q 關閉 ', footer_pos = 'center',
+    title = clean and '' or ' ' .. s.name .. ' ',
+    title_pos = 'center',
+    footer = clean and '' or ' Space 暫停/繼續  t 跳轉  ? 快捷鍵  Esc 隱藏  q 關閉 ',
+    footer_pos = 'center',
   }
 end
 
@@ -35,6 +42,7 @@ function M.open(s, mode)
 end
 
 function M.focus(s)
+  if s.full and api.nvim_win_is_valid(s.full.win) then return api.nvim_set_current_win(s.full.win) end
   local wins = vim.fn.win_findbuf(s.buf)
   local win = s.win or wins[1]
   if win and api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == s.buf then
@@ -87,10 +95,13 @@ local function draw(s, v, frame, top, rows, fresh)
     w = math.max(1, math.floor(w * s.zoom / 100 + 0.5))
     h = math.max(1, math.floor(h * s.zoom / 100 + 0.5))
   end
+  local beneath = (s.osd and s.osd.parent == v.win) or (s.full and s.input)
   local box = {
     row = v.row + top + math.floor((rows - h) / 2),
     col = v.col + math.floor((v.width - w) / 2),
-    width = w, height = h, zindex = v.z,
+    width = w,
+    height = h,
+    zindex = beneath and -1 or v.z,
   }
   if not fresh and v.id and vim.deep_equal(v.box, box) then return end
   local old = v.id
@@ -99,14 +110,29 @@ local function draw(s, v, frame, top, rows, fresh)
   if old and old ~= id then vim.ui.img.del(old) end
 end
 
+local function video_frame(s, v, frame, fresh)
+  local top = screen.info(s) and 1 or 0
+  draw(s, v, frame, top, v.height - top, fresh)
+end
+
 function M.show(s, frame)
   s.frame = frame
-  for _, v in pairs(s.views) do draw(s, v, frame, 1, v.height - 1, true) end
+  for _, v in pairs(s.views) do video_frame(s, v, frame, true) end
+end
+
+local function write_info(s, text)
+  local target = s.full or s
+  if target.footer == text or not api.nvim_buf_is_valid(target.buf) then return end
+  vim.bo[target.buf].modifiable = true
+  api.nvim_buf_set_lines(target.buf, 0, -1, false, { text })
+  vim.bo[target.buf].modifiable = false
+  target.footer = text
 end
 
 function M.status(s)
   if s.hidden or s.closed then return end
   if s.kind == 'audio' then return player.render(s, s.width, s.height, s.art_rows) end
+  if not screen.info(s) then return write_info(s, '') end
   local state = s.kind == 'loading' and '讀取中' or s.ended and '結束' or s.paused and '暫停' or '播放'
   local text = ('%s  %s / %s'):format(state, player.clock(s.pos), player.clock(s.duration))
   if s.kind == 'video' then
@@ -119,21 +145,18 @@ function M.status(s)
     text = text .. '  無聲 · ' .. s.audio_error
   end
   text = player.fit(text .. '  ? 快捷鍵  ' .. s.name, math.max(1, s.width - 1))
-  if s.footer ~= text then
-    vim.bo[s.buf].modifiable = true
-    api.nvim_buf_set_lines(s.buf, 0, -1, false, { text })
-    vim.bo[s.buf].modifiable = false
-    s.footer = text
-  end
+  write_info(s, text)
 end
 
 -- A buffer may be visible in multiple splits. Text is shared, but each window
 -- needs a separate terminal image at its absolute screen coordinates.
 function M.layout(s, force)
   if s.closed or s.hidden then return end
+  local buf = (s.full or s).buf
   local w, h = math.huge, math.huge
   for win, v in pairs(s.views) do
-    if not api.nvim_win_is_valid(win) or api.nvim_win_get_buf(win) ~= s.buf then return end
+    if not api.nvim_win_is_valid(win) or api.nvim_win_get_buf(win) ~= buf then return end
+    screen.decorate(s, win)
     if win == s.float then
       local opts = geometry(s)
       if not vim.deep_equal(opts, s.geometry) then
@@ -151,6 +174,7 @@ function M.layout(s, force)
     v.width, v.height, v.z = math.max(0, info.width - info.textoff), info.height, cfg.zindex or 1
     w, h = math.min(w, v.width), math.min(h, v.height)
   end
+  screen.place(s)
   s.width, s.height = math.max(1, w), math.max(1, h)
   local rows = 0
   if s.art and h >= 13 and w >= 20 then
@@ -162,7 +186,9 @@ function M.layout(s, force)
       if not pcall(draw, s, v, s.art, 1, rows, false) then clear(v) end
     elseif s.frame then
       if force then v.box = nil end
-      draw(s, v, s.frame, 1, v.height - 1, false)
+      video_frame(s, v, s.frame, false)
+    elseif v.covered then
+      clear(v)
     end
   end
   s.art_rows = rows
@@ -171,10 +197,13 @@ end
 
 function M.sync(s, visible, transition, force)
   for win, v in pairs(s.views) do
-    if visible[win] == nil then clear(v) s.views[win] = nil end
+    if visible[win] == nil then
+      clear(v)
+      s.views[win] = nil
+    end
   end
   for win, covered in pairs(visible) do
-    s.views[win] = s.views[win] or {}
+    s.views[win] = s.views[win] or { win = win }
     s.views[win].covered = covered
   end
   local current = api.nvim_get_current_win()
@@ -182,6 +211,7 @@ function M.sync(s, visible, transition, force)
   local hidden = not s.win
   local changed = s.hidden ~= hidden
   s.hidden = hidden
+  if hidden then screen.dismiss(s) end
   if changed then transition(s) end
   M.layout(s, force)
 end
@@ -201,10 +231,13 @@ function M.destroy(s, deferred)
   for _, v in pairs(s.views) do clear(v) end
   s.views, s.frame, s.art = {}, nil, nil
   local function cleanup()
+    screen.dismiss(s)
+    screen.leave(s)
+    for win in pairs(s.saved) do screen.restore(s, win) end
     -- :bd can reset buftype and leave the old URI unlisted. Remove only
     -- this player's entry and never a buffer repurposed by another plugin.
     if api.nvim_buf_is_valid(s.buf) and (api.nvim_buf_get_name(s.buf) == s.uri
-        or (s.creating and vim.bo[s.buf].buftype == 'nofile')) then
+          or (s.creating and vim.bo[s.buf].buftype == 'nofile')) then
       pcall(api.nvim_buf_delete, s.buf, { force = true })
     end
   end
