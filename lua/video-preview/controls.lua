@@ -106,6 +106,10 @@ local function help(s, actions)
   local section
   for _, action in ipairs(actions) do
     local key, desc, kind = action[1], action[2], action[3]
+    if kind == 'source' and s.kind == 'video' and s.net and s.net.resolved.catalog
+        and s.net.resolved.video.height then
+      kind = 'video'
+    end
     if not kind or (kind == 'video' and s.kind == 'video')
         or (kind == 'volume' and s.audio) or (kind == 'sync' and s.audio and s.kind == 'video') then
       local group = kind or 'playback'
@@ -192,6 +196,9 @@ function M.bind(s, video, target)
   add('quality_down', msg.key_quality_down, function() video.quality(-1, b) end, 'video')
   add('quality_up', msg.key_quality_up, function() video.quality(1, b) end, 'video')
   add('quality_reset', msg.key_quality_reset, function() video.quality(nil, b) end, 'video')
+  if s.net and s.net.route ~= 'direct' and not s.force_audio then
+    add('source_quality', msg.key_source_quality, function() video.source_quality(nil, b) end, 'source')
+  end
   add('alpha_down', msg.key_alpha_down:format(alpha), function() video.alpha(-alpha, b) end, 'video')
   add('alpha_up', msg.key_alpha_up:format(alpha), function() video.alpha(alpha, b) end, 'video')
   add('alpha_reset', msg.key_alpha_reset, function() video.alpha(nil, b) end, 'video')

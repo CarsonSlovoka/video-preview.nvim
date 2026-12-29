@@ -74,6 +74,7 @@ function M.render(s, w, h, art)
   local msg = s.msg
   local state = s.ended and msg.audio_ended or s.paused and msg.audio_paused
       or (s.audio and s.audio.loaded) and msg.audio_playing or msg.audio_loading
+  if s.net and s.net.state and not s.paused then state = msg['net_' .. s.net.state] end
   local vol = s.muted and msg.muted or msg.volume:format(s.volume)
   local ratio = s.duration and math.min(1, math.max(0, s.pos / s.duration))
   local percent = ratio and ('   %d%%'):format(math.floor(100 * ratio)) or ''

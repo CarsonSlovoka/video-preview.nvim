@@ -25,6 +25,7 @@ video-preview-language	video-preview.txt	/*video-preview-language*
 video-preview-lifecycle	video-preview.txt	/*video-preview-lifecycle*
 video-preview-lua	video-preview.txt	/*video-preview-lua*
 video-preview-modes	video-preview.txt	/*video-preview-modes*
+video-preview-network	video-preview.txt	/*video-preview-network*
 video-preview-options	video-preview.txt	/*video-preview-options*
 video-preview-quickstart	video-preview.txt	/*video-preview-quickstart*
 video-preview-setup	video-preview.txt	/*video-preview-setup*
@@ -34,7 +35,10 @@ video-preview-viewbox	video-preview.txt	/*video-preview-viewbox*
 video-preview.list()	video-preview.txt	/*video-preview.list()*
 video-preview.nvim	video-preview.txt	/*video-preview.nvim*
 video-preview.open()	video-preview.txt	/*video-preview.open()*
+video-preview.open_clipboard()	video-preview.txt	/*video-preview.open_clipboard()*
+video-preview.open_under_cursor()	video-preview.txt	/*video-preview.open_under_cursor()*
 video-preview.setup()	video-preview.txt	/*video-preview.setup()*
+video-preview.source_quality()	video-preview.txt	/*video-preview.source_quality()*
 video-preview.status()	video-preview.txt	/*video-preview.status()*
 video-preview.txt	video-preview.txt	/*video-preview.txt*
 videopreview.nvim	video-preview.txt	/*videopreview.nvim*

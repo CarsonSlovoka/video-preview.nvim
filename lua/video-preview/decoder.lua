@@ -1,6 +1,7 @@
 local i18n = require('video-preview.i18n')
 local uv = vim.uv
 local PNG = require('video-preview.png')
+local http = require('video-preview.http')
 local M = {}
 
 local environment = require('video-preview.media').environment
@@ -26,12 +27,16 @@ function M.args(path, cfg, position, single)
     fmt = 'rgba'
     filters[#filters + 1] = ('format=rgba,colorchannelmixer=aa=0.%02d'):format(cfg.alpha)
   end
-  local a = {
-    '-nostdin', '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'file',
-    '-threads', '2', '-ss', ('%.6f'):format(position):gsub(',', '.'), '-i', path,
+  local input, url = http.input(path, cfg)
+  local a = vim.list_extend({ '-nostdin', '-hide_banner', '-loglevel', 'error' }, input)
+  if position > 0 or type(path) == 'string' then
+    vim.list_extend(a, { '-ss', (('%.6f'):format(position):gsub(',', '.')) })
+  end
+  vim.list_extend(a, {
+    '-threads', '2', '-i', url,
     '-map', '0:V:0', '-an', '-sn', '-dn', '-filter_threads', '1', '-vf', table.concat(filters, ','),
     '-c:v', 'png', '-threads', '1', '-pix_fmt', fmt, '-compression_level', '2',
-  }
+  })
   if single then vim.list_extend(a, { '-frames:v', '1' }) end
   return vim.list_extend(a, { '-f', 'image2pipe', 'pipe:1' })
 end
@@ -42,6 +47,14 @@ end
 
 -- Pace reads rather than queueing an entire movie on the main loop. Libuv
 -- backpressure blocks the writer while the next PNG waits for its deadline.
+---@param path string|VideoPreview.Stream
+---@param cfg table
+---@param position number
+---@param single boolean Decode one frame when paused
+---@param on_frame fun(frame:VideoPreview.Frame, timestamp:number)
+---@param on_end fun(error:string?, frames:integer)
+---@param clock? fun(stamp?:number):number? Nil time stalls presentation
+---@return fun() cancel
 function M.start(path, cfg, position, single, on_frame, on_end, clock)
   local out, err = assert(uv.new_pipe(false)), assert(uv.new_pipe(false))
   local timer = assert(uv.new_timer())

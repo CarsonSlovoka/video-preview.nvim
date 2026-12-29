@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Loopback-only VOD integration test. All media and HTTP responses live in RAM."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+
+
+def fake_extractor(page):
+    # Deterministic split-stream extractor. The real generic extractor has a
+    # separate integration case. Both must use the same CLI and JSON path.
+    assert all(opt in sys.argv for opt in (
+        "--ignore-config", "--no-cache-dir", "--simulate", "--no-playlist",
+        "--no-cookies-from-browser", "--no-plugin-dirs", "--dump-single-json"))
+    base = os.environ["VP_TEST_SERVER"]
+    assert page.startswith(base + "/")
+    if page.endswith("slow"):
+        time.sleep(5)
+    print(json.dumps({
+        "title": "Loopback demo", "uploader": "Test", "duration": 10,
+        "thumbnail": base + "/cover.png",
+        "http_headers": {"Referer": base + "/watch", "Cookie": "not-for-playback"},
+        "formats": [
+            {"vcodec": "none", "acodec": "aac", "url": base + "/sound.mp4"},
+            {"vcodec": "h264", "acodec": "none", "height": 180, "fps": 15,
+             "url": base + "/small.mp4?token=secret"},
+            {"vcodec": "h264", "acodec": "none", "height": 360, "fps": 15,
+             "url": base + "/large.mp4?token=secret"},
+        ],
+    }))
+
+
+def ffmpeg(*args):
+    return subprocess.check_output(["ffmpeg", "-nostdin", "-v", "error", *args, "pipe:1"])
+
+
+def movie(height=0, audio=True):
+    args = []
+    if height:
+        args += ["-f", "lavfi", "-i", f"testsrc2=s={height*16//9}x{height}:r=15"]
+    if audio:
+        args += ["-f", "lavfi", "-i", "sine=frequency=430"]
+    if height:
+        args += ["-c:v", "libx264", "-preset", "ultrafast", "-g", "15"]
+    if audio:
+        args += ["-c:a", "aac"]
+    return ffmpeg(*args, "-t", "10", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4")
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        if path in ("/small.mp4", "/large.mp4", "/sound.mp4", "/cover.png"):
+            if self.headers.get("Cookie") or not self.headers.get("Referer"):
+                return self.send_error(403)
+        if path == "/once.mp4":
+            if self.server.fail_once:
+                self.server.fail_once = False
+                return self.send_error(503)
+            path = "/movie.mp4"
+        if path == "/slow.mp4":
+            time.sleep(2)
+            path = "/movie.mp4"
+        if path not in data:
+            return self.send_error(404)
+        raw = data[path]
+        mime = "image/png" if path.endswith("png") else "video/mp4"
+        if path == "/page":
+            mime = "text/html"
+        m = re.match(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
+        start, end = 0, len(raw) - 1
+        if m:
+            start = int(m[1])
+            end = min(end, int(m[2])) if m[2] else end
+            if start > end:
+                return self.send_error(416)
+        try:
+            self.send_response(206 if m else 200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Accept-Ranges", "bytes")
+            if m:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(raw)}")
+            self.send_header("Content-Length", str(end - start + 1))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(raw[start:end+1])
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+if __name__ == "__main__":
+    if "--dump-single-json" in sys.argv:
+        fake_extractor(sys.argv[-1])
+        sys.exit(0)
+    data = {
+        "/movie.mp4": movie(360), "/audio.mp4": movie(), "/sound.mp4": movie(),
+        "/small.mp4": movie(180, False), "/large.mp4": movie(360, False),
+        "/cover.png": ffmpeg("-f", "lavfi", "-i", "color=c=blue:s=96x64",
+                             "-frames:v", "1", "-c:v", "png", "-f", "image2pipe"),
+        "/page": b'<html><title>Preview test</title><video src="/movie.mp4"></video></html>',
+    }
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.fail_once = True
+        os.environ["VP_TEST_SERVER"] = f"http://127.0.0.1:{server.server_port}"
+        os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1"
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            subprocess.run(["nvim", "--clean", "-i", "NONE", "-l", "tests/network.lua",
+                            os.path.abspath(__file__), shutil.which("yt-dlp") or ""],
+                           check=True, timeout=90)
+        finally:
+            server.shutdown()

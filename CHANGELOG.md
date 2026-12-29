@@ -4,6 +4,18 @@
 
 ## [Unreleased]
 
+### Added
+
+- 原有四個開啟指令與 `open()` 可播放 HTTP(S) 影音直連，另可透過選用的 yt-dlp 解析 YouTube、Shorts 及其他網站的公開單片隨選影音
+- 新增 `network` 設定，可調整逾時、記憶體預讀、重試與來源畫質。網站純音訊播放優先使用獨立音軌，可顯示縮圖
+- 新增 `S`（`source_quality`）和 `source_quality()`，切換來源畫質時保留播放位置、暫停狀態及音量。原有 `J`、`K`、`R` 仍控制解碼輸出尺寸
+- 新增 `open_under_cursor()`、`open_clipboard()`、`status().source` 和雙語 `:help video-preview-network`
+
+### Changed
+
+- 網路播放遇到緩衝時協調影像與音訊，斷線後可重新解析及嘗試從原位置繼續。網路來源在公開狀態中省略完整網址
+- 開啟指令保留 URL 中的百分比編碼與片段，並保留本機路徑補全。`:checkhealth video-preview` 新增網路協定與選用工具檢查
+
 ## v0.1.0
 
 ### Added

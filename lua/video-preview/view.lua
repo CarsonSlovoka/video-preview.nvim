@@ -5,6 +5,17 @@ local player = require('video-preview.player')
 local screen = require('video-preview.screen')
 local M = {}
 
+---@class VideoPreview.View
+---@field id? integer Kitty placement owned by this window
+---@field box? table Last placement geometry passed to vim.ui.img
+---@field covered? boolean A higher floating window overlaps this view
+---@field row? integer
+---@field col? integer
+---@field width? integer
+---@field height? integer
+---@field z? integer
+
+---@param s VideoPreview.Player
 local function geometry(s)
   local msg = s.msg
   local music = s.kind == 'audio'
@@ -141,8 +152,11 @@ function M.status(s)
   if not screen.info(s) then return write_info(s, '') end
   local msg = s.msg
   local state = s.kind == 'loading' and msg.loading or s.ended and msg.ended or s.paused and msg.pause or msg.play
+  if s.net and s.net.state then state = msg['net_' .. s.net.state] end
   local text = ('%s  %s / %s'):format(state, player.clock(s.pos), player.clock(s.duration))
   if s.kind == 'video' then
+    local input = s.net and s.net.resolved.video
+    if input and input.height then text = text .. ('  %dp'):format(input.height) end
     text = text .. ('  %d%%  %d×%d  α%d%%'):format(s.zoom, s.cfg.width, s.cfg.height, s.alpha)
     if s.zoom > 100 then
       text = text .. ('  XY %g,%g'):format(s.viewbox.x, s.viewbox.y)

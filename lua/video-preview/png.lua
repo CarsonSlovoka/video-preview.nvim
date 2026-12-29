@@ -1,6 +1,18 @@
 -- Parse PNG chunk boundaries across arbitrarily fragmented image2pipe reads.
 -- Keep the original buffers and concatenate once per frame, even for 8K.
 local i18n = require('video-preview.i18n')
+---@class VideoPreview.Frame
+---@field png string Binary PNG with no Base64 prefix
+---@field width integer
+---@field height integer
+
+---@class VideoPreview.PNGParser
+---@field parts string[] Input fragments of the current PNG
+---@field size integer Total bytes accumulated
+---@field limit integer Maximum encoded frame size
+---@field rest? string Bytes belonging to a subsequent frame
+---@field skip integer Payload and CRC bytes still needed
+---@field header string Incomplete signature or chunk header
 local P = {}
 P.__index = P
 local signature = '\137PNG\r\n\26\n'
@@ -19,6 +31,8 @@ function P:pending()
 end
 
 -- Return at most one frame. A later call without data drains any remaining bytes.
+---@param data? string
+---@return VideoPreview.Frame?
 function P:take(data)
   if self.rest then
     data, self.rest = data and (self.rest .. data) or self.rest, nil

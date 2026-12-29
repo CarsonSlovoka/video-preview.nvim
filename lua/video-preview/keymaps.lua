@@ -3,6 +3,16 @@
 local i18n = require('video-preview.i18n')
 local M = {}
 
+---@class VideoPreview.Binding
+---@field lhs string Original key notation after expanding leaders
+---@field code string Normalized key sequence for collision detection
+---@field label string Display form
+---@field nowait boolean
+
+---@class VideoPreview.Action
+---@field keys VideoPreview.Binding[]
+---@field label string Human-readable list of aliases
+
 local defaults = {
   help = '?',
   toggle = '<Space>',
@@ -25,6 +35,7 @@ local defaults = {
   quality_down = 'J',
   quality_up = 'K',
   quality_reset = 'R',
+  source_quality = 'S',
   alpha_down = 'a',
   alpha_up = 'A',
   alpha_reset = '0',
@@ -60,6 +71,7 @@ local function binding(name, lhs, msg)
   return { lhs = lhs, code = code, label = labels[display] or label }
 end
 
+---@return table<string,VideoPreview.Action>
 function M.resolve(cfg)
   local msg = i18n.get(cfg.language)
   i18n.check_type(msg, 'default_keymaps', cfg.default_keymaps, 'boolean')

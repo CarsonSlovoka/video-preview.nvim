@@ -91,6 +91,28 @@ local function dispose(p)
   if api.nvim_buf_is_valid(p.buf) then pcall(api.nvim_buf_delete, p.buf, { force = true }) end
 end
 
+---@class VideoPreview.Fullscreen
+---@field buf integer Scratch buffer for this fullscreen session
+---@field origin integer Window that should regain focus
+---@field tab integer Tab owning the temporary cmdheight
+---@field win? integer
+---@field info boolean
+---@field departed? boolean
+---@field cmdheight? integer Saved original value
+---@field zoom? integer Saved zoom if preserve_zoom is false
+---@field viewbox? {x:number, y:number}
+---@field footer? string
+
+---@class VideoPreview.Overlay
+---@field buf integer
+---@field parent integer Display window for the video
+---@field text string
+---@field win? integer
+---@field timer? uv.uv_timer_t
+---@field opts? table Last positioning options
+---@field rendered? string
+
+---@param s VideoPreview.Player
 local function geometry(s)
   return {
     relative = 'editor',

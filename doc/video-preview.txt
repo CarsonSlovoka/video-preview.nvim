@@ -1,4 +1,4 @@
-*video-preview.txt*  Play local video and audio in Neovim
+*video-preview.txt*  Play local and online media in Neovim
                    *video-preview* *video-preview.nvim* *videopreview.nvim*
 A player is a listed buffer. Open a file twice for two independent players,
 or show the same buffer in two splits to share playback. Press ? in a player
@@ -14,6 +14,7 @@ to see active mappings. Use :help video-preview@zh for Traditional Chinese.
   8. Audio and background playback     |video-preview-audio|
   9. Lua API and player state          |video-preview-api|
  10. Troubleshooting                   |video-preview-health|
+ 11. Network media and quality         |video-preview-network|
 
 ==============================================================================
 1. First steps                                      *video-preview-quickstart*
@@ -34,7 +35,7 @@ t to enter a time and q to stop. For English, see |video-preview-language|.
 ==============================================================================
 2. Commands                                           *video-preview-commands*
 
-Each opening command accepts a local path with file completion. Omit the
+Use HTTP(S) URLs or local paths with file completion. Omit the
 path to use the current file or the source of the current player. Escape
 spaces with a backslash. Prefix with :horizontal, :vertical or :tab to
 override the window type once.
@@ -117,6 +118,7 @@ Key           Action              Effect ~
   J           quality_down        Decrease decoding resolution
   K           quality_up          Increase decoding resolution
   R           quality_reset       Restore initial resolution
+  S           source_quality      Choose a website video quality
   a           alpha_down          Decrease opacity
   A           alpha_up            Increase opacity
   0           alpha_reset         Restore initial opacity
@@ -162,6 +164,15 @@ Combine overrides in one call. Existing players keep their own options. >lua
       },
       background = { video = 'audio', audio = 'continue' },
       ffmpeg = 'ffmpeg', ffprobe = 'ffprobe',
+      network = {
+        enabled = true, timeout = 15000,
+        cache = { enabled = true, max_bytes = 33554432 },
+        reconnect = { enabled = true, attempts = 3, delay = 1000 },
+        ytdlp = {
+          enabled = true, executable = 'yt-dlp', quality = '720p',
+          playlist = false, thumbnail = true,
+        },
+      },
       fps = 15, width = 640, height = 360,
       max_width = 7680, max_height = 4320,
       zoom = { min = 5, max = 400, step = 10, initial = 100 },
@@ -285,7 +296,8 @@ to target only the current buffer. >lua
 <
 open(path, opts) returns true and the buffer number when accepted, or false
 on immediate failure. Probing and decoding are asynchronous. Accepted
-options are audio, audio_only, display, mode, fullscreen and language.
+options include audio, audio_only, display, mode, fullscreen, language,
+source and quality. See |video-preview-network|.
 mode takes priority over fullscreen. Wait for the appropriate kind or
 audio.ready before sending media-specific controls.
 
@@ -306,6 +318,7 @@ audio.ready before sending media-specific controls.
   pan(dx, dy, buf)             Move by percentage points
   zoom(delta, buf)             Adjust zoom or reset with nil
   quality(delta, buf)          Adjust steps or reset with nil
+  source_quality(value, buf)   Source quality or nil for the menu
   alpha(delta, buf)            Adjust opacity or reset with nil
   mute(buf)                    Toggle mute
   volume(delta, buf)           Change volume in percentage points
@@ -340,5 +353,93 @@ No sound       Try |:VideoPreviewAudio|. Check mpv, the audio device and
 No artwork     Check ffprobe, FFmpeg, audio.cover and embedded artwork.
 No help tag    Check 'runtimepath' and run :helptags doc from the plugin
                root. The archive already includes both tag indexes.
+
+==============================================================================
+11. Network media and quality                          *video-preview-network*
+
+The four opening commands accept HTTP(S) URLs. Replace the examples with
+single items you are authorized to play. Paste URLs without quotes. >vim
+    :vertical VideoPreviewAudio https://youtu.be/VIDEO_ID
+    :AudioPreview https://www.youtube.com/watch?v=VIDEO_ID
+    :VideoPreviewSilent https://example.org/movie.mp4
+    :VideoPreview https://example.org/audio.m4a
+<
+Percent escapes, & and # are preserved. Video defaults to silent. Use
+|:VideoPreviewAudio| for sound. Audio-only mode prefers a separate track.
+Combined streams may still transfer video data.
+
+Direct links use FFmpeg, ffprobe and mpv as for local files. Install
+yt-dlp for website pages. For YouTube and Shorts use Node.js 22 or later
+and matching yt-dlp-ejs. Scripts are piped to Node with no automatic
+component downloads. Run :checkhealth video-preview to inspect local
+tools. Website changes may require an updated extractor.
+
+Network settings ~
+See |video-preview-setup| for defaults. All keys below are under network.
+
+  enabled              Set false for local files only
+  timeout              Per probe, extraction, read or stall, 100..600000 ms
+  cache.enabled        Enable mpv memory read-ahead
+  cache.max_bytes      Forward packet buffer in mpv, 1..2147483647 bytes
+  reconnect.enabled    Retry failed connections
+  reconnect.attempts   0..10 retries, reset after about 3 s of playback
+  reconnect.delay      Delay between retries, 0..60000 ms
+  ytdlp.enabled        Set false to keep direct links only
+  ytdlp.executable     Executable name or full path
+  ytdlp.thumbnail      Show website art in audio mode with audio.cover
+  ytdlp.playlist       Only false is accepted, one item at a time
+  ytdlp.quality        Preferred source height, default 720p
+
+                                      *video-preview.source_quality()*
+Press S or call source_quality(nil, buf) for vim.ui.select. Remap or
+disable with keymaps.source_quality. Use best, worst or a cap like 720p.
+A cap selects the highest available height at or below it, falling back
+to the lowest. The preferred variant at each height comes from yt-dlp.
+An asterisk marks the requested setting. Direct links and sources with
+unknown heights have no quality menu. A switch tries to keep the time,
+pause, volume and mute state. J, K and R still adjust PNG dimensions. >lua
+    local video = require('video-preview')
+    local ok, buf = video.open('https://youtu.be/VIDEO_ID', {
+      audio = true, quality = '1080p', source = 'site',
+    })
+    -- After resolution, run these separately
+    -- video.source_quality('480p', buf)
+    -- vim.print(video.status(buf).source)
+<
+With source = 'auto' (default), YouTube goes straight to yt-dlp and
+common media extensions use direct playback. Other URLs go to ffprobe
+first, then to yt-dlp if needed. Set source to 'direct' to skip website
+extraction or 'site' to force it. quality overrides the default per open.
+
+          *video-preview.open_under_cursor()* *video-preview.open_clipboard()*
+These functions take the same options as open and return true and a buffer
+number on acceptance. They use the URL at the cursor or the first HTTP(S)
+URL in register + respectively. The latter needs a clipboard provider.
+Global mappings are opt-in. >lua
+    local video = require('video-preview')
+    vim.keymap.set('n', '<leader>vp', function()
+      video.open_under_cursor({ audio = true })
+    end)
+    vim.keymap.set('n', '<leader>ap', function()
+      video.open_clipboard({ audio_only = true })
+    end)
+<
+For network players path is nil. status(buf).source exposes kind, host,
+quality, selected, choices, retries and state. Transient states include
+resolving, buffering and reconnecting. Otherwise state may be nil.
+Press q to cancel pending work or stop playback.
+
+Limitations and privacy ~
+When one track buffers the other can pause. Retries resolve the original
+page again and attempt to resume. Seeking and recovery depend on server
+and format support. Expired direct links may need a new URL. Only public
+single items with usable HTTP(S) on-demand streams are supported. No live
+controls, playlists, login or DRM. Extractor JSON is limited to 16 MiB.
+
+Media, thumbnails and JSON use memory and pipes. Disk media caching,
+yt-dlp user configuration and browser cookies are disabled. External
+programs, self-extracting builds, terminals and the OS may write files.
+Only open trusted links. Redirects may contact other hosts or your LAN.
+Command history, process arguments and the clipboard may contain URLs.
 
  vim:tw=78:ts=8:noet:ft=help:norl:

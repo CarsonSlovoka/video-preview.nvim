@@ -7,11 +7,92 @@ local view = require('video-preview.view')
 local controls = require('video-preview.controls')
 local screen = require('video-preview.screen')
 local clock = require('video-preview.player').clock
+local source = require('video-preview.source')
 local M = {}
 local api, uv = vim.api, vim.uv
 local players, sequence = {}, 0
 local modes = { buffer = true, split = true, vsplit = true, tab = true, float = true }
-local refresh
+local refresh, recover, load_network
+
+---@class VideoPreview.OpenOptions
+---@field language? string
+---@field display? 'buffer'|'split'|'vsplit'|'tab'|'float'
+---@field mode? 'normal'|'clean'|'fullscreen'
+---@field fullscreen? boolean
+---@field audio? boolean Override sound for this player
+---@field audio_only? boolean Force mpv with no video decoder
+---@field source? 'auto'|'site'|'direct' Override URL classification
+---@field quality? string 'best', 'worst' or a height cap such as '720p'
+
+---@class VideoPreview.Player
+---@field buf integer Owner buffer (also when fullscreen)
+---@field cfg table Private configuration snapshot
+---@field msg table<string,string>
+---@field path string Local path or private original URL
+---@field net? VideoPreview.Source Absent for files
+---@field kind 'loading'|'video'|'audio'
+---@field pos number Time in seconds, retained across reconnects
+---@field duration? number
+---@field serial integer Decoder generation
+---@field audio? VideoPreview.Audio
+---@field probe? vim.SystemObj Resolver or ffprobe
+---@field cover_job? vim.SystemObj
+---@field cancel? fun() Current decoder teardown
+---@field tick? uv.uv_timer_t
+---@field views table<integer,VideoPreview.View> Placements indexed by window ID
+---@field paused boolean
+---@field ended boolean
+---@field hidden boolean
+---@field closed? boolean
+---@field idle? boolean No foreground decoder
+---@field frame? VideoPreview.Frame
+---@field art? VideoPreview.Frame
+---@field tags table<string,string>
+---@field maps table<string,VideoPreview.Action>
+---@field full? VideoPreview.Fullscreen
+---@field osd? VideoPreview.Overlay
+---@field win? integer Most recently active window
+---@field float? integer
+---@field help? integer
+---@field order? integer Last focus sequence number
+---@field display string
+---@field base_mode 'normal'|'clean'
+---@field saved table<integer,table> Window options to restore
+---@field creating boolean
+---@field hiding? boolean
+---@field input? boolean Prompt above a fullscreen frame
+---@field uri? string Public buffer name
+---@field name string
+---@field details? string
+---@field width? integer Available terminal columns
+---@field height? integer Available terminal rows
+---@field art_rows? integer
+---@field geometry? table
+---@field layout? string Key for cached audio rows
+---@field lines? string[]
+---@field styles? string[]
+---@field footer? string
+---@field zoom integer
+---@field alpha integer
+---@field viewbox {x:number, y:number}
+---@field levels {width:integer, height:integer}[]
+---@field base_level integer
+---@field level integer
+---@field sound boolean
+---@field override? boolean Explicit audio option
+---@field force_audio? boolean
+---@field audio_error? string
+---@field volume integer
+---@field muted boolean
+---@field delay integer Audio offset in milliseconds
+---@field last? number Timestamp of the last presented frame
+---@field anchor_pos? number Background playback origin in seconds
+---@field anchor_time? number Monotonic origin in nanoseconds
+---@field resync? number Time of last catch-up in nanoseconds
+---@field auto_paused? boolean Resume on next foreground transition
+
+---@param buf integer
+---@return VideoPreview.Player?
 local function owner(buf)
   return players[buf] or screen.owner(buf)
 end
@@ -39,8 +120,57 @@ local function touch(s)
   s.order = sequence
 end
 
+---@class VideoPreview.AudioOptions
+---@field enabled? boolean
+---@field backend? 'mpv'
+---@field mpv? string
+---@field volume? integer
+---@field volume_min? integer
+---@field volume_max? integer
+---@field volume_step? integer
+---@field muted? boolean
+---@field delay? integer Milliseconds, positive to delay sound
+---@field fallback? boolean
+---@field cover? boolean
+
+---@class VideoPreview.NetworkOptions
+---@field enabled? boolean
+---@field timeout? integer Milliseconds
+---@field cache? {enabled?:boolean, max_bytes?:integer}
+---@field reconnect? {enabled?:boolean, attempts?:integer, delay?:integer}
+---@field ytdlp? {enabled?:boolean, executable?:string, quality?:string, playlist?:false, thumbnail?:boolean}
+
+---@class VideoPreview.Options
+---@field language? string
+---@field network? VideoPreview.NetworkOptions
+---@field audio? boolean|VideoPreview.AudioOptions
+---@field default_keymaps? boolean
+---@field keymaps? false|table<string,string|string[]|false>
+---@field mode? 'normal'|'clean'|'fullscreen'
+---@field display? 'buffer'|'split'|'vsplit'|'tab'|'float'
+---@field lifecycle? 'window'|'buffer'
+---@field background? {video?:string, audio?:string}
+---@field fullscreen? {initial?:boolean, show_info?:boolean, background?:string, preserve_zoom?:boolean, hide_cmdline?:boolean, zindex?:integer}
+---@field osd? {enabled?:boolean, timeout?:integer, position?:string, fullscreen_only?:boolean}
+---@field show_info? boolean
+---@field ffmpeg? string
+---@field ffprobe? string|false
+---@field fps? integer
+---@field width? integer
+---@field height? integer
+---@field max_width? integer
+---@field max_height? integer
+---@field zoom? {min?:integer, max?:integer, initial?:integer, step?:integer}
+---@field viewbox? {x?:number, y?:number, step?:number}
+---@field alpha? integer
+---@field alpha_step? integer
+---@field seek? number
+---@field cell_ratio? number
+---@field check_terminal? boolean
+
 local defaults = {
   language = i18n.default,
+  network = source.defaults,
   default_keymaps = true,
   keymaps = {},
   display = 'buffer',
@@ -92,6 +222,7 @@ function M._get_config()
   return vim.deepcopy(config)
 end
 
+---@param opts? VideoPreview.Options
 function M.setup(opts)
   opts = opts or {}
   i18n.check_type(i18n.get(), 'setup()', opts, 'table')
@@ -111,6 +242,7 @@ function M.setup(opts)
   -- Unchanged nested tables are shared by tbl_deep_extend. Normalize only
   -- private copies so even a failed setup cannot change future defaults.
   local cfg = vim.tbl_deep_extend('force', vim.deepcopy(defaults), opts)
+  source.validate(cfg.network, msg)
   cfg.language = language
   i18n.check_type(msg, 'show_info', cfg.show_info, 'boolean')
   for _, key in ipairs({ 'initial', 'show_info', 'preserve_zoom', 'hide_cmdline' }) do
@@ -196,15 +328,41 @@ local function cancel(s)
   s.serial = s.serial + 1
   if s.cancel then s.cancel() end
   s.cancel = nil
+  if s.net then
+    if s.audio and s.audio.stalled then s.audio:buffer(true, false) end
+    if s.net.state == 'buffering' then s.net.state = nil end
+  end
+end
+
+-- Invalidate before closing anything. A killed process may have a scheduled
+-- failure or metadata reply queued for a player that already changed quality.
+local function release(s)
+  if s.net then
+    s.net.epoch = s.net.epoch + 1
+    if s.net.retry then
+      s.net.retry:close()
+      s.net.retry = nil
+    end
+  end
+  cancel(s)
+  if s.audio then
+    s.audio:close()
+    s.audio = nil
+  end
+  if s.probe then
+    s.probe:close()
+    s.probe = nil
+  end
+  if s.cover_job then
+    s.cover_job:close()
+    s.cover_job = nil
+  end
 end
 
 local function close(s, deferred)
   if not s or s.closed then return end
   s.closed, players[s.buf] = true, nil
-  cancel(s)
-  if s.audio then s.audio:close() end
-  if s.probe then s.probe:close() end
-  if s.cover_job then s.cover_job:close() end
+  release(s)
   if s.tick then s.tick:close() end
   if deferred then
     vim.schedule(function() controls.close_help(s) end)
@@ -272,6 +430,46 @@ local function advance(s)
   end
 end
 
+local function progress(s)
+  local net = s.net
+  net.since, net.last = uv.hrtime(), s.pos
+  if not net.progress then net.progress = s.pos end
+  if s.pos - net.progress >= 3 then net.attempts = 0 end
+  net.state = nil
+end
+
+---The frame clock waits for mpv when its cache runs dry. Conversely, pause
+---mpv if FFmpeg stops feeding frames. Resume from the next decoder callback.
+---@param s VideoPreview.Player
+local function check_network(s)
+  local net = s.net
+  if not net or s.kind == 'loading' then return end
+  local audio = s.audio
+  if s.paused and not s.cancel then
+    if net.state then
+      net.state = nil
+      view.status(s)
+    end
+    net.since = nil
+    return
+  end
+  if s.kind == 'audio' or s.idle then
+    if not audio or (s.pos ~= net.last and not audio.buffering) then progress(s) end
+    if audio and audio.ready and not audio.anchor and not s.paused then audio:clock() end
+  end
+  net.since = net.since or uv.hrtime()
+  local ms = (uv.hrtime() - net.since) / 1e6
+  if ms > s.cfg.network.timeout then
+    recover(s, s.msg.net_timeout)
+  elseif ms > math.max(450, 2000 / s.cfg.fps) or (audio and audio.buffering) then
+    if s.cancel and audio and audio.running and not audio.buffering then audio:buffer(true, true) end
+    if net.state ~= 'buffering' then
+      net.state = 'buffering'
+      view.status(s)
+    end
+  end
+end
+
 local function track_progress(s)
   -- Coalesce updates if the editor is busy. All UI work runs on the main loop.
   if s.tick then return end
@@ -283,6 +481,8 @@ local function track_progress(s)
     vim.schedule(function()
       queued = false
       if s.closed then return end
+      check_network(s)
+      if s.closed or s.kind == 'loading' then return end
       if s.kind == 'video' then
         if s.idle and not s.paused then advance(s) end
         return
@@ -294,6 +494,7 @@ local function track_progress(s)
         -- eof-reached may precede the end of buffered sound. With keep-open,
         -- mpv sets pause only after the output device drains.
         if a.eof and a.device_paused and a.running then
+          if s.net and s.duration and s.pos + 2 < s.duration then return recover(s, s.msg.net_stream) end
           s.pos, s.paused, s.ended = s.duration or a.position or s.pos, true, true
           s.duration = s.duration or (s.pos > 0 and s.pos or nil)
           a:hold()
@@ -319,6 +520,11 @@ local function play(s, at, paused, keep_audio, final)
     s.pos, s.paused = math.max(0, at), paused
     return
   end
+  if s.net then
+    s.net.since, s.net.last, s.net.progress = uv.hrtime(), nil, nil
+    -- Network restarts may take seconds. Hold both clocks during the new seek.
+    if s.audio and not paused then keep_audio = false end
+  end
   if s.kind == 'audio' then return song(s, at, paused) end
   cancel(s)
   local serial = s.serial
@@ -333,8 +539,9 @@ local function play(s, at, paused, keep_audio, final)
     else
       if not keep_audio then s.audio:cue(target, s.delay) end
       clock = function(stamp)
+        if s.net and s.audio and s.audio.stalled then s.audio:buffer(true, false) end
         local t = s.audio and s.audio:clock()
-        -- After a long UI stall, seek only FFmpeg. Leave mpv playing.
+        -- Local playback can catch up without interrupting mpv.
         if stamp and t and t - stamp > 1 and t < limit and
             (not s.resync or vim.uv.hrtime() - s.resync > 2e9) then
           s.resync = vim.uv.hrtime()
@@ -353,14 +560,21 @@ local function play(s, at, paused, keep_audio, final)
   local opts = vim.tbl_extend('force', s.cfg, {
     crop_zoom = math.max(100, s.zoom), viewbox = s.viewbox, alpha = s.alpha,
   })
-  s.cancel = decoder.start(s.path, opts, target, paused, function(frame, timestamp)
+  local video = s.path
+  if s.net then video = assert(s.net.resolved.video) end
+  s.cancel = decoder.start(video, opts, target, paused, function(frame, timestamp)
     if s.closed or serial ~= s.serial then return end
     view.show(s, frame)
     s.pos, s.last = final and s.duration or timestamp, timestamp
+    if s.net then progress(s) end
     view.status(s)
   end, function(problem, frames)
     if s.closed or serial ~= s.serial then return end
     s.cancel = nil
+    if s.net and (problem or frames == 0 or
+          (not paused and s.duration and target + frames / s.cfg.fps + 2 < s.duration)) then
+      return recover(s, s.msg.net_stream)
+    end
     if problem or (frames == 0 and not s.frame) then
       close(s)
       warn(problem or s.msg.no_frames)
@@ -396,7 +610,7 @@ local function transition(s)
   elseif s.idle then
     advance(s)
     s.idle = false
-    if s.tick then
+    if s.tick and not s.net then
       s.tick:close()
       s.tick = nil
     end
@@ -414,7 +628,9 @@ local function audio_error(s, reason)
     close(s)
     return warn(reason)
   end
-  if s.ended or s.paused then
+  if s.net and s.paused and not s.frame and not s.cancel then
+    play(s, s.pos, true, false, s.ended)
+  elseif s.ended or s.paused then
     view.status(s)
   else
     play(s, s.pos, false)
@@ -680,6 +896,47 @@ function M.toggle_info(buf)
   return true
 end
 
+---@class VideoPreview.SourceStatus
+---@field kind 'direct'|'site'|'auto'
+---@field host string
+---@field quality string Requested policy
+---@field selected? string Actual height when known
+---@field choices string[] Known heights in descending order
+---@field state? string Transient network state, otherwise nil
+---@field retries integer
+
+---@class VideoPreview.Status
+---@field buf integer
+---@field kind 'loading'|'video'|'audio'
+---@field path? string Only local files expose a path
+---@field source? VideoPreview.SourceStatus
+---@field title string
+---@field position number
+---@field duration? number
+---@field paused boolean
+---@field ended boolean
+---@field audio {enabled:boolean, ready:boolean, muted:boolean, volume:integer, volume_min:integer, volume_max:integer, volume_step:integer, delay:integer, pts?:number, error?:string}
+---@field width? integer
+---@field height? integer
+---@field language string
+---@field mode string
+---@field fullscreen boolean
+---@field show_info boolean
+---@field hidden boolean
+---@field decoding boolean
+---@field wins integer[]
+---@field win? integer
+---@field display string
+---@field lifecycle string
+---@field artist? string
+---@field album? string
+---@field cover boolean
+---@field zoom? integer
+---@field alpha? integer
+---@field viewbox? {x:number, y:number}
+
+---@param buf? integer
+---@return VideoPreview.Status?
 function M.status(buf)
   local s = resolve(buf)
   if not s then return nil end
@@ -690,6 +947,21 @@ function M.status(buf)
     if s.kind == 'audio' and v.id then cover = true end
   end
   table.sort(wins)
+  local remote
+  if s.net then
+    local net, result = s.net, s.net.resolved
+    local cat = result and result.catalog
+    local stream = result and result.video
+    remote = {
+      kind = cat and 'site' or result and 'direct' or net.route,
+      host = net.label,
+      quality = net.quality,
+      state = net.state,
+      retries = net.attempts,
+      selected = s.kind == 'video' and stream and stream.height and stream.height .. 'p' or nil,
+      choices = s.kind == 'video' and cat and source.choices(cat) or {},
+    }
+  end
   return {
     language = s.cfg.language,
     mode = screen.mode(s),
@@ -699,7 +971,8 @@ function M.status(buf)
     decoding = s.cancel ~= nil,
     display = s.display,
     lifecycle = s.cfg.lifecycle,
-    path = s.path,
+    path = not s.net and s.path or nil,
+    source = remote,
     position = s.pos,
     duration = s.duration,
     kind = s.kind,
@@ -747,10 +1020,19 @@ local function graphics(s)
 end
 
 local function load_cover(s, index)
+  local path = s.path
+  if s.net then
+    local result = s.net.resolved
+    path = result.audio
+    if s.cfg.network.ytdlp.thumbnail and result.catalog and result.catalog.thumbnail then
+      path, index = result.catalog.thumbnail, 0
+    end
+  end
   if not index or not s.cfg.audio.cover or vim.fn.executable(s.cfg.ffmpeg) ~= 1 then return end
   if not graphics(s) or s.closed then return end
-  s.cover_job = media.cover(s.path, s.cfg, index, function(frame)
-    if s.closed then return end
+  local epoch = s.net and s.net.epoch
+  s.cover_job = media.cover(path, s.cfg, index, function(frame)
+    if s.closed or (s.net and epoch ~= s.net.epoch) then return end
     s.cover_job = nil
     if not frame then return end
     s.art = frame
@@ -765,6 +1047,15 @@ local function begin(s, info)
   end
   info = info or {}
   s.tags, s.details = info.tags or {}, info.details
+  if s.net then
+    for key, text in pairs(s.tags) do
+      if text:lower():find('https?://') then s.tags[key] = nil end
+    end
+    s.name = s.tags.title or s.net.label
+    s.net.state, s.net.since, s.net.progress = 'buffering', uv.hrtime(), nil
+    s.audio_error = nil
+    track_progress(s)
+  end
   local solo = s.force_audio or (info.audio and not info.video)
   if solo and s.override == false then
     return fail(s.msg.need_audio)
@@ -797,17 +1088,126 @@ local function begin(s, info)
       return audio_error(s, s.msg.silent_video)
     end
     local reason
-    s.audio, reason = Audio.open(s.path, s.cfg.audio, function(message)
+    local epoch = s.net and s.net.epoch
+    local path = s.path
+    if s.net then path = assert(s.net.resolved.audio) end
+    s.cfg.audio.volume, s.cfg.audio.muted = s.volume, s.muted
+    s.audio, reason = Audio.open(path, s.cfg.audio, function(message)
+      if s.closed or (s.net and epoch ~= s.net.epoch) then return end
+      if s.net and (message == s.msg.mpv_unavailable or message == s.msg.mpv_timeout
+            or message == s.msg.mpv_exit or message == s.msg.mpv_disconnected) then
+        return recover(s, message, true)
+      end
       audio_error(s, message)
-    end, solo, s.msg)
+    end, solo, s.msg, s.net and s.cfg.network)
     if not s.audio then return audio_error(s, reason) end
   end
-  play(s, s.pos, s.paused)
+  play(s, s.pos, s.paused, false, s.ended)
   if solo then
     track_progress(s)
     load_cover(s, info.cover)
   end
   return true
+end
+
+---Bound the number of retries, including resolver failures. A retry always
+---starts from the original URL, never an expired signed CDN address.
+---@param s VideoPreview.Player
+---@param reason string Localized message, never raw tool stderr
+---@param audio_failure? boolean
+---@param permanent? boolean
+recover = function(s, reason, audio_failure, permanent)
+  if s.closed then return end
+  local net, policy = s.net, s.cfg.network.reconnect
+  if permanent or not policy.enabled or net.attempts >= policy.attempts then
+    if audio_failure then return audio_error(s, reason) end
+    close(s)
+    return warn(reason)
+  end
+  release(s)
+  net.attempts, net.state = net.attempts + 1, 'reconnecting'
+  if s.kind == 'audio' then s.layout = nil end
+  s.kind, s.idle = 'loading', false
+  local epoch = net.epoch
+  net.retry = assert(uv.new_timer())
+  net.retry:start(policy.delay, 0, vim.schedule_wrap(function()
+    if s.closed or epoch ~= net.epoch then return end
+    net.retry:close()
+    net.retry = nil
+    load_network(s)
+  end))
+  view.status(s)
+end
+
+---@param s VideoPreview.Player
+---@param selected? VideoPreview.Resolved Already resolved during a quality switch
+load_network = function(s, selected)
+  local net = s.net
+  net.state = 'resolving'
+  view.status(s)
+  local function ready(result, problem, permanent)
+    if s.closed then return end
+    if not result then return recover(s, problem, false, permanent) end
+    net.resolved = result
+    if result.catalog then net.route = 'site' end
+    local ok = pcall(begin, s, result.info)
+    if not ok then
+      close(s)
+      warn(s.msg.net_stream)
+    end
+  end
+  if selected then ready(selected) else source.resolve(s, ready) end
+end
+
+---Change the downloaded variant independently of the PNG resolution.
+---@param value? string Omit for the interactive menu
+---@param buf? integer
+---@return boolean
+function M.source_quality(value, buf)
+  local s = resolve(buf)
+  local net = s and s.net
+  local cat = net and net.resolved and net.resolved.catalog
+  if not cat or s.kind ~= 'video' or #source.choices(cat) == 0 then
+    return warn((s and s.msg or i18n.get()).net_fixed)
+  end
+  if value == nil then
+    local items = source.choices(cat)
+    table.insert(items, 1, 'best')
+    items[#items + 1] = 'worst'
+    local epoch = net.epoch
+    if s.full then
+      s.input = true
+      view.layout(s)
+    end
+    vim.ui.select(items, {
+      prompt = s.msg.key_source_quality,
+      format_item = function(item)
+        local variant = source.select(cat, item).video
+        local label = item == 'best' and s.msg.net_best or item == 'worst' and s.msg.net_worst or item
+        if item:match('p$') and variant.fps then label = label .. ('  %g fps'):format(variant.fps) end
+        return (item == net.quality and '* ' or '  ') .. label
+      end,
+    }, function(item)
+      if s.closed then return end
+      if s.input then
+        s.input = nil
+        view.layout(s)
+      end
+      if item and epoch == net.epoch then M.source_quality(item, s.buf) end
+    end)
+    return true
+  end
+  if not source.quality(value) then return warn(s.msg.net_quality) end
+  local result = source.select(cat, value)
+  net.quality = value
+  if result.video ~= net.resolved.video then
+    advance(s)
+    release(s)
+    net.attempts, s.kind, s.idle, s.frame = 0, 'loading', false, nil
+    load_network(s, result)
+  end
+  if not s.closed then flash(s, s.msg.net_selected:format(result.video.height)) end
+  return not s.closed
 end
 
 -- Batch layout events until Neovim has finished changing windows. WinClosed
@@ -942,6 +1342,10 @@ api.nvim_create_autocmd('VimLeavePre', {
   end,
 })
 
+---@param path? string Filename or HTTP(S) URL
+---@param opts? VideoPreview.OpenOptions
+---@return boolean accepted Completion is asynchronous
+---@return integer? buf
 function M.open(path, opts)
   opts = opts or {}
   i18n.check_type(i18n.get(), 'open()', opts, 'table')
@@ -962,10 +1366,14 @@ function M.open(path, opts)
     path = here and here.path or api.nvim_buf_get_name(0)
   end
   if path == '' then return warn(msg.need_path) end
-  path = vim.fs.abspath(path)
-  local stat = vim.uv.fs_stat(path)
-  if not stat or stat.type ~= 'file' or vim.fn.filereadable(path) ~= 1 then
-    return warn(msg.unreadable:format(path))
+  local net, problem = source.new(path, opts, cfg.network, msg)
+  if problem then return warn(problem) end
+  if not net then
+    path = vim.fs.abspath(path)
+    local stat = vim.uv.fs_stat(path)
+    if not stat or stat.type ~= 'file' or vim.fn.filereadable(path) ~= 1 then
+      return warn(msg.unreadable:format(path))
+    end
   end
   local mode = cfg.mode
   if opts.fullscreen ~= nil then
@@ -986,6 +1394,7 @@ function M.open(path, opts)
   if current and current.full then M.exit_fullscreen(current.buf) end
   local buf = api.nvim_create_buf(true, true)
   local levels, base = controls.resolutions(cfg.width, cfg.height, cfg.max_width, cfg.max_height)
+  ---@type VideoPreview.Player
   local s = {
     buf = buf,
     maps = maps,
@@ -995,7 +1404,8 @@ function M.open(path, opts)
     saved = {},
     base_mode = mode == 'fullscreen' and (cfg.show_info and 'normal' or 'clean') or mode,
     path = path,
-    name = vim.fs.basename(path):gsub('%c', ' '),
+    net = net,
+    name = net and net.label or vim.fs.basename(path):gsub('%c', ' '),
     zoom = cfg.zoom.initial,
     alpha = cfg.alpha,
     levels = levels,
@@ -1027,6 +1437,10 @@ function M.open(path, opts)
     refresh()
     if s.closed then return false end
     if mode == 'fullscreen' then M.enter_fullscreen(buf) end
+    if net then
+      load_network(s)
+      return not s.closed
+    end
     s.probe = media.probe(path, s.cfg, function(info)
       if s.closed then return end
       s.probe = nil
@@ -1041,9 +1455,28 @@ function M.open(path, opts)
   end)
   if not ok then
     close(s)
-    return warn(result)
+    return warn(net and msg.net_stream or result)
   end
   return result, result and buf or nil
+end
+
+---@param opts? VideoPreview.OpenOptions
+---@return boolean accepted
+---@return integer? buf
+function M.open_under_cursor(opts)
+  local url = source.extract(api.nvim_get_current_line(), api.nvim_win_get_cursor(0)[2])
+  if not url then return warn(i18n.get().net_cursor) end
+  return M.open(url, opts)
+end
+
+---@param opts? VideoPreview.OpenOptions
+---@return boolean accepted
+---@return integer? buf
+function M.open_clipboard(opts)
+  local ok, text = pcall(vim.fn.getreg, '+')
+  local url = ok and source.extract(text)
+  if not url then return warn(i18n.get().net_clipboard) end
+  return M.open(url, opts)
 end
 
 return M

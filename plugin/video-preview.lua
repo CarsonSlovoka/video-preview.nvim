@@ -22,6 +22,20 @@ i18n.on_change = function(msg)
   end
 end
 
+-- complete=file expands % and # before our callback, corrupting signed URLs.
+-- Complete only local arguments and leave URL bytes (including escapes) alone.
+local function files(prefix)
+  if prefix:match('^%a[%w+.-]*://') then return {} end
+  return vim.tbl_map(vim.fn.fnameescape, vim.fn.getcompletion(prefix:gsub('\\ ', ' '), 'file'))
+end
+
+local function argument(path)
+  if not path or path:match('^%a[%w+.-]*://') then return path end
+  if path == '%' or path == '#' then return vim.fn.expand(path) end
+  return (path:gsub('^%$([%w_]+)', function(name) return vim.env[name] end)
+    :gsub('\\(.)', '%1'))
+end
+
 local function command(name, audio, solo, desc)
   define(name, function(args)
     local mods = args.smods
@@ -33,10 +47,10 @@ local function command(name, audio, solo, desc)
     elseif mods.horizontal or mods.split ~= '' then
       display = 'split'
     end
-    require('video-preview').open(args.fargs[1], {
+    require('video-preview').open(argument(args.fargs[1]), {
       audio = audio, audio_only = solo, display = display,
     })
-  end, { nargs = '?', complete = 'file', desc = desc })
+  end, { nargs = '?', complete = files, desc = desc })
 end
 
 command('VideoPreview', nil, false, 'cmd_open')

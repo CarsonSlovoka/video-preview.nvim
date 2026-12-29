@@ -69,6 +69,51 @@ local function check_graphics(cfg, msg)
   end
 end
 
+-- Offline probes only. Never send a URL, cookies or a user configuration.
+local function inspect(cmd, diagnostics)
+  local ok, output = pcall(function()
+    local env = require('video-preview.media').environment()
+    env.PYTHONDONTWRITEBYTECODE, env.NODE_DISABLE_COMPILE_CACHE = '1', '1'
+    return vim.system(cmd, { env = env, clear_env = true, text = true }):wait(3000)
+  end)
+  if not ok then return end
+  -- With no input URL, yt-dlp emits its optional library list before
+  -- returning usage status 2. Never display the debug log (proxy details).
+  if diagnostics then return (output.stderr or ''):match('yt_dlp_ejs%-([%d.]+)') end
+  if output.code == 0 then return vim.trim(output.stdout or '') end
+end
+
+local function check_network(cfg, msg)
+  health.start(msg.health_net)
+  local net = cfg.network
+  if not net.enabled then return health.info(msg.net_disabled) end
+  for _, exe in ipairs({ cfg.ffmpeg, cfg.ffprobe }) do
+    if exe and vim.fn.executable(exe) == 1 then
+      local protocols = inspect({ exe, '-hide_banner', '-protocols' }) or ''
+      if protocols:match('%shttp%s') and protocols:match('%shttps%s') and protocols:match('%stls%s') then
+        health.ok(exe .. ' (HTTP/HTTPS/TLS)')
+      else
+        health.warn(msg.health_protocol:format(exe))
+      end
+    end
+  end
+  if not net.ytdlp.enabled then return health.info(msg.health_direct) end
+  local exe = net.ytdlp.executable
+  local version = inspect({ exe, '--ignore-config', '--no-plugin-dirs', '--no-cache-dir', '--version' })
+  if not version or version == '' then return health.info(msg.health_ytdlp) end
+  health.ok(msg.health_tool:format('yt-dlp', version, vim.fn.exepath(exe)))
+  local node = inspect({ 'node', '--version' }) or ''
+  if (tonumber(node:match('^v(%d+)')) or 0) >= 22 then
+    health.ok('Node.js ' .. node)
+    local ejs = inspect({ exe, '--ignore-config', '--no-plugin-dirs', '--no-cache-dir',
+      '--no-remote-components', '--no-js-runtimes', '--js-runtimes', 'node',
+      '--verbose', '--simulate', '--' }, true)
+    if ejs then health.ok('yt-dlp-ejs ' .. ejs) else health.info(msg.health_ejs) end
+  else
+    health.warn(msg.health_node)
+  end
+end
+
 function M.check()
   local msg = i18n.get()
   health.start('video-preview.nvim')
@@ -99,6 +144,7 @@ function M.check()
   end
   check_tool(msg, 'mpv', cfg.audio.mpv, 'audio.mpv', report,
     msg.health_mpv)
+  check_network(cfg, msg)
 end
 
 return M

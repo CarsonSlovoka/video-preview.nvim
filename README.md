@@ -8,7 +8,7 @@
 
 **English** — Use `require('video-preview').setup({ language = 'en' })` to enable English. Run `:checkhealth video-preview` and open `:help video-preview@en` for setup, commands and controls.
 
-每部影片或音樂都有自己的 Neovim buffer。預設使用一般視窗，也可以選用浮窗，同時播放多個本機檔案
+每部影片或音樂都有自己的 Neovim buffer。預設使用一般視窗，也可以選用浮窗，同時播放本機檔案與網路影音
 
 `:VideoPreview` 會根據實際的影音串流選擇介面，影片預設無聲，純音訊檔則直接播放聲音
 
@@ -69,6 +69,115 @@ require('video-preview').setup({ audio = { enabled = true } })
 brew install ffmpeg mpv
 ```
 
+## 播放網路影音
+
+在 Neovim 執行 `:help video-preview-network@zh` 或 `:help video-preview-network@en` 查閱網路播放說明
+
+### 第一次使用
+
+一般 HTTP 或 HTTPS 媒體直連沿用 FFmpeg、ffprobe 和 mpv。YouTube、Shorts 和其他網站的單片頁面需要 [yt-dlp](https://github.com/yt-dlp/yt-dlp)。在 macOS 可另外安裝
+
+```sh
+brew install yt-dlp node
+```
+
+YouTube 解析使用 Node.js 22 以上和與 yt-dlp 相容的 `yt-dlp-ejs`。Node.js 從標準輸入讀取腳本。插件不會自行安裝執行環境或下載額外解析元件。請執行 `:checkhealth video-preview`，若套件缺少 EJS，請使用包含 EJS 的 yt-dlp 發行套件，或在同一個 Python 環境安裝對應版本的 `yt-dlp-ejs`
+
+把範例中的網址換成你有權播放的來源。`:VideoPreview` 沿用影片預設無聲的行為，想直接聽到聲音請用第一行
+
+```vim
+:vertical VideoPreviewAudio https://www.youtube.com/watch?v=VIDEO_ID
+:AudioPreview https://youtu.be/VIDEO_ID
+:tab VideoPreview https://www.youtube.com/shorts/VIDEO_ID
+:VideoPreviewSilent https://example.org/demo.mp4
+:AudioPreview https://example.org/interview.m4a
+```
+
+可直接貼上含 `%20`、`&`、`#` 的網址，不加引號。URL 裡的空格請先編碼。本機路徑仍可 Tab 補全。省略來源時可重開目前播放器的原始來源
+
+### 來源畫質與切換
+
+按 `S` 開啟 `vim.ui.select`，選擇最高、最低或網站提供的實際高度。選單的星號標示目前的設定，資訊列的 `720p` 等數字代表實際選取的來源。取消不變更播放。可在 `keymaps.source_quality` 改鍵，若先前已將 `S` 指派給其他動作，請改鍵或設為 `false`
+
+| 控制 | 改變的項目 | 對網路的影響 |
+| --- | --- | --- |
+| `S` 或 `source_quality()` | 取得的網路影片版本 | 較低畫質通常減少流量 |
+| `J`、`K`、`R` 或 `quality()` | 輸出的 PNG 尺寸上限 | 保留來源畫質，重新建立解碼連線 |
+| `<`、`>`、`=` | 顯示大小或裁切區域 | 裁切改變時可能重新連線 |
+
+預設 `720p` 會選不超過 720 的最高影片高度，若全部超過則選最低高度。也可填 `best`、`worst` 或 `1080p` 等正整數高度。同一高度取 yt-dlp 排序較優先的一個版本。直接檔案或無高度資訊的來源不提供畫質選單。純音訊優先取獨立音軌，網站僅提供合併串流時仍可能傳輸影像資料
+
+切換來源時保留播放位置、暫停狀態、音量和靜音設定，重新連線時會短暫等待。實際跳轉精度視伺服器 Range 支援、索引及關鍵影格而定。無法隨機讀取的來源可能可以從頭播放，但無法跳轉、恢復或切換
+
+```lua
+local video = require('video-preview')
+video.setup({
+  network = {
+    timeout = 20000,
+    ytdlp = { quality = '1080p' },
+  },
+  keymaps = { source_quality = 'gS' },
+})
+
+-- 只為這個播放器覆寫畫質
+local ok, buf = video.open('https://youtu.be/VIDEO_ID', {
+  quality = '480p', audio = true, source = 'site',
+})
+
+-- 請在解析完成後另外呼叫
+-- video.source_quality(nil, buf)       -- 開啟選單
+-- video.source_quality('best', buf)    -- 選最高畫質
+-- vim.print(video.status(buf).source)
+```
+
+### 游標與剪貼簿
+
+以下全域按鍵需自行加入設定。`open_under_cursor` 讀取游標所在的 HTTP(S) 網址，支援常見 Markdown 連結。`open_clipboard` 讀取 `+` 暫存器中的第一個 HTTP(S) 網址，需要可用的剪貼簿提供者。兩者接受與 `open` 相同的選項並回傳 `true, bufnr` 或 `false`。複雜標點或原始網址結尾包含標點時建議直接傳給 `open`
+
+```lua
+local video = require('video-preview')
+vim.keymap.set('n', '<leader>vp', function()
+  video.open_under_cursor({ audio = true })
+end)
+vim.keymap.set('n', '<leader>ap', function()
+  video.open_under_cursor({ audio_only = true })
+end)
+vim.keymap.set('n', '<leader>vc', function()
+  video.open_clipboard({ audio = true })
+end)
+```
+
+### 網路設定與限制
+
+| `network` 欄位 | 預設 | 用途 |
+| --- | --- | --- |
+| `enabled` | `true` | 設為 `false` 僅允許本機播放 |
+| `timeout` | 15000 | 單一解析或探測工作的毫秒上限，也用於串流讀取和進度停滯偵測，範圍 100 至 600000 |
+| `cache.enabled` | `true` | 啟用 mpv 網路預讀 |
+| `cache.max_bytes` | 33554432 | 每個 mpv 的前向封包快取設定，1 至 2147483647 位元組，預設 32 MiB。解碼器、PNG 與終端機另佔記憶體 |
+| `reconnect.enabled` | `true` | 在連線或串流失敗時重試 |
+| `reconnect.attempts` | 3 | 首次失敗後可再試 0 至 10 次，連續播放約 3 秒後重設 |
+| `reconnect.delay` | 1000 | 每次重試間隔，0 至 60000 毫秒 |
+| `ytdlp.enabled` | `true` | 設為 `false` 可保留直連並停用網站解析 |
+| `ytdlp.executable` | `'yt-dlp'` | 命令名稱或完整路徑 |
+| `ytdlp.quality` | `'720p'` | 來源畫質偏好，可由 `open` 單次覆寫 |
+| `ytdlp.thumbnail` | `true` | 在純音訊介面顯示網站縮圖，另需 `audio.cover`、FFmpeg 和圖形支援 |
+| `ytdlp.playlist` | `false` | 本階段僅接受 `false`，避免載入整份清單 |
+
+`open(url, { source = 'auto' })` 會直接把 YouTube 連結交給 yt-dlp，常見媒體副檔名則走直連。其他網址先用 ffprobe 探測，辨識失敗再交給 yt-dlp。停用 ffprobe 時，未知格式優先使用可用的 yt-dlp。若網站以類似檔名的網址回傳網頁，可指定 `source = 'site'`。無副檔名的直連可指定 `source = 'direct'`，略過網站解析
+
+`status(buf).source` 提供 `kind`、`host`、`quality`、`selected`、`choices`、`retries` 和 `state`。`state` 在解析、緩衝及重連期間分別為 `resolving`、`buffering`、`reconnecting`，其餘時間可為 nil。網路播放器的 `path` 為 nil。解析失敗或重試用盡時會顯示錯誤，音訊失敗仍依 `audio.fallback` 處理
+
+網路影片會等影格和音訊就緒，遇到 mpv 緩衝會暫停影像時鐘，影像停滯時也會暫停聲音。重試時網站來源重新解析原始網址，直連重用原始網址。若直連本身有時效，仍需換一個有效網址。按 `q` 可以取消等待、解析和播放
+
+本階段適用於公開單片隨選影音。支援 yt-dlp 能解析並提供可由 FFmpeg 或 mpv 直接讀取的 HTTP(S) 音軌、影片或原生 HLS 版本。部分網站需要登入、特殊分段下載、地域授權或工具更新。未提供直播控制、播放清單、登入及 DRM 支援。解析資料上限為 16 MiB
+
+### 記憶體與隱私
+
+插件透過管線接收 JSON、縮圖與影格，不建立影音檔、合併檔、縮圖暫存檔、具名 socket 或磁碟影音快取。網站解析使用 `--simulate` 和 `--no-cache-dir`，停用使用者設定、插件、遠端元件與瀏覽器 Cookie。mpv 的磁碟快取保持關閉。若要求避免工具啟動時自行解壓，請選用一般安裝版，避免執行時會自解壓的單檔封裝
+
+請只開啟可信任的網址。站點解析、轉址及播放清單內的媒體請求可能連往其他主機或區域網路。播放器名稱和公開狀態不列出簽名串流網址，原始網址仍可能留在 Neovim 的指令歷史、剪貼簿或系統的程序參數。避免在網址嵌入密碼，敏感連結可從 Lua 變數傳入。作業系統、終端機與第三方工具自己的檔案操作不在插件控制範圍內
+
 ## 安裝或更新插件
 
 使用 Neovim 內建的套件目錄即可，不需要其他插件管理器
@@ -78,10 +187,12 @@ brew install ffmpeg mpv
 ```sh
 dest="${XDG_DATA_HOME:-$HOME/.local/share}/${NVIM_APPNAME:-nvim}/site/pack/local/start"
 mkdir -p "$dest"
-unzip video-preview.nvim.zip -d "$dest"
+unzip video-preview.nvim-unreleased.zip -d "$dest"
 ```
 
 若已安裝舊版，解壓縮時確認覆蓋同名檔案，完成後重新啟動 Neovim
+
+更新時請解壓縮整個插件目錄，包含 `lua/video-preview/`、`plugin/` 和 `doc/`。保留原本的預設語言與按鍵，新增的來源畫質鍵為 `S`
 
 若有自訂資料目錄，可以在 Neovim 查詢實際安裝位置
 
@@ -159,6 +270,7 @@ ZIP 已附 `doc/tags` 和 `doc/tags-zh`，解壓安裝後重新啟動 Neovim 即
 | Kitty 圖形協定 | 設定 `check_terminal = false` 或在無 UI 環境執行時會略過探測，請在實際播放的終端機確認 |
 | ffprobe | 缺少時無法自動辨識純音訊，請用 `:AudioPreview`。若設定 `ffprobe = false`，只會顯示停用訊息 |
 | mpv、`vim.uv.socketpair` | 音訊播放需要 mpv 0.40 以上及 Unix socket。若只看無聲影片，可忽略音訊警告 |
+| 網路播放 | 檢查 HTTP(S)、TLS、yt-dlp、Node.js 與可辨識的 EJS 版本，不連線測試網站 |
 
 ## 播放指令
 
@@ -396,7 +508,7 @@ require('video-preview').setup({ keymaps = false })
 
 #### 完整動作名稱與預設值
 
-`lua/video-preview/keymaps.lua` 集中管理下列 30 個動作的預設鍵。一般只需設定想修改的幾項
+`lua/video-preview/keymaps.lua` 集中管理下列 31 個動作的預設鍵。一般只需設定想修改的幾項
 
 ```lua
 require('video-preview').setup({
@@ -430,6 +542,7 @@ require('video-preview').setup({
     quality_down = 'J',
     quality_up = 'K',
     quality_reset = 'R',
+    source_quality = 'S',
     alpha_down = 'a',
     alpha_up = 'A',
     alpha_reset = '0',
@@ -527,6 +640,7 @@ require('video-preview').setup({
 | `=` | 顯示完整畫面並置中 | 一律回到 100% |
 | `J`、`K` | 降低、提高一級 FFmpeg 輸出解析度 | 最高 7680×4320 |
 | `R` | 還原開啟時的輸出尺寸上限 | 640×360 |
+| `S` | 選擇網站提供的來源畫質 | 720p 上限 |
 | `a`、`A` | 降低、提高影片不透明度 | 0% 至 100%，每次 10 個百分點 |
 | `0`（數字零） | 還原開啟時的不透明度 | 100% |
 
@@ -610,7 +724,7 @@ require('video-preview').setup({
   language = 'zh_TW',
   display = 'buffer',
   default_keymaps = true,
-  keymaps = {},  -- 使用上方的 30 個預設動作，這裡只填需要覆蓋的項目
+  keymaps = {},  -- 使用上方的 31 個預設動作，這裡只填需要覆蓋的項目
   mode = 'normal',
   show_info = true,
   fullscreen = {
@@ -631,6 +745,16 @@ require('video-preview').setup({
   background = { video = 'audio', audio = 'continue' },
   ffmpeg = 'ffmpeg',
   ffprobe = 'ffprobe',
+  network = {
+    enabled = true,
+    timeout = 15000,
+    cache = { enabled = true, max_bytes = 33554432 },
+    reconnect = { enabled = true, attempts = 3, delay = 1000 },
+    ytdlp = {
+      enabled = true, executable = 'yt-dlp',
+      quality = '720p', playlist = false, thumbnail = true,
+    },
+  },
   fps = 15,
   width = 640,
   height = 360,
@@ -887,7 +1011,7 @@ end
 
 控制函式的最後一個參數可指定 buffer 編號，省略時使用目前或最近使用的播放器。指定 `0` 時只選目前的 buffer。查無指定播放器時 `status(bufnr)` 回傳 nil
 
-狀態包含 `path`、`buf`、`language`（實際使用的 `zh_TW` 或 `en`）、`display`、`lifecycle`、`kind`、`paused`、`ended` 及 `audio`。`wins` 列出目前分頁顯示該 buffer 的視窗，`win` 是其中一個視窗，隱藏時為 nil。`decoding` 表示影片影像解碼工作是否仍在執行。切換視窗後，顯示狀態會在下一輪事件迴圈更新
+本機狀態包含 `path`、`buf`、`language`（實際使用的 `zh_TW` 或 `en`）、`display`、`lifecycle`、`kind`、`paused`、`ended` 及 `audio`。`wins` 列出目前分頁顯示該 buffer 的視窗，`win` 是其中一個視窗，隱藏時為 nil。`decoding` 表示影片影像解碼工作是否仍在執行。切換視窗後，顯示狀態會在下一輪事件迴圈更新
 
 title、artist、album 分別是標題、演出者與專輯，cover 表示封面目前是否顯示
 
@@ -976,9 +1100,17 @@ vim.ui.img 仍是實驗性 API，升級 Neovim 後可用 `:help vim.ui.img` 查�
 
 ## 版本與變更紀錄
 
-目前所有變更都記在 [CHANGELOG.md](CHANGELOG.md) 的 `Unreleased` 區段，尚未指定發行版號。正式發行時依 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) 使用 `MAJOR.MINOR.PATCH`。公開介面包括本文件與 `:help video-preview` 列出的指令、設定、快捷鍵動作名稱及 Lua API。以底線開頭的函式與內部模組不屬於公開介面
+目前已發行 `v0.1.0`，後續變更列在 [CHANGELOG.md](CHANGELOG.md) 的 `Unreleased` 區段。正式發行時依 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) 使用 `MAJOR.MINOR.PATCH`。公開介面包括本文件與 `:help video-preview` 列出的指令、設定、快捷鍵動作名稱及 Lua API。以底線開頭的函式與內部模組不屬於公開介面
 
 ## 測試
+
+在專案根目錄執行下列網路整合測試。需要 Python 3、支援 libx264 的 FFmpeg、ffprobe、mpv 和 Neovim。測試用 Python 腳本必須有執行權限
+
+```sh
+python3 tests/network.py
+```
+
+測試在記憶體中產生影音，僅監聽 `127.0.0.1` 的隨機連接埠，使用 mpv 的空音訊輸出並攔截終端機傳輸。涵蓋 HTTP 直連、音軌與縮圖、畫質切換、緩衝、重試、逾時與資源清理。分離音軌和多畫質由測試解析器提供。若已安裝 yt-dlp，另以實際解析器開啟本機 HTML5 網頁。此測試不會連往 YouTube，也不驗證實體喇叭或終端機顯示
 
 在插件根目錄執行。環境檢查測試會模擬外部工具和終端機回應，不需要影音檔案
 

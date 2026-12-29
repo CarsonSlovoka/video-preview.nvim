@@ -12,6 +12,17 @@ vim.fn.exepath = function(exe)
 end
 local system = vim.system
 vim.system = function(cmd, opts, ...)
+  if cmd[1] == 'yt-dlp' or cmd[1] == 'node' then
+    return {
+      wait = function()
+        return {
+          code = 0,
+          stdout = cmd[1] == 'node' and 'v24.0.0' or '2026.01.01',
+          stderr = 'Optional libraries: yt_dlp_ejs-0.9.0'
+        }
+      end
+    }
+  end
   if not vim.tbl_contains(paths, cmd[1]) then return system(cmd, opts, ...) end
   assert(opts.clear_env and opts.env.FFREPORT == nil)
   local name = vim.fs.basename(cmd[1])
@@ -43,6 +54,9 @@ local has = check()
 has('ffmpeg 7.1（' .. paths.ffmpeg .. '）')
 has('ffprobe 7.1')
 has('mpv 0.40.0')
+has('yt-dlp 2026.01.01')
+has('Node.js v24.0.0')
+has('yt-dlp-ejs 0.9.0')
 has('目前沒有連接 UI')
 local uis = api.nvim_list_uis
 api.nvim_list_uis = function() return { { stdout_tty = true } } end

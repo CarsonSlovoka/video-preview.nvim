@@ -2,6 +2,38 @@
 -- over the anonymous socket pair. Never create a filesystem IPC endpoint.
 local i18n = require('video-preview.i18n')
 local uv = vim.uv
+local http = require('video-preview.http')
+
+---@class VideoPreview.Audio
+---@field pipe uv.uv_pipe_t Anonymous duplex JSON IPC
+---@field proc? uv.uv_process_t
+---@field timer uv.uv_timer_t Startup, seek or delayed release timer
+---@field generation integer Reject replies from an obsolete seek
+---@field network? VideoPreview.Network
+---@field buffering? boolean mpv is waiting for network input
+---@field stalled? boolean Paused by video backpressure
+---@field ready? boolean
+---@field anchor? number Monotonic time at clock release
+---@field sample? number Time of last audio-pts sample
+---@field pts? number Media timestamp in seconds
+---@field target? number Requested video time
+---@field closed? boolean
+---@field msg table<string,string>
+---@field failure fun(reason:string)
+---@field pending string Incomplete IPC response
+---@field solo? boolean Audio-only UI owns playback
+---@field checked? boolean Output device query was sent
+---@field loaded? boolean Output device was confirmed
+---@field started? boolean Initial network positioning is complete
+---@field ack? boolean Seek acknowledged, waiting for playback-restart
+---@field stay_paused? boolean
+---@field running? boolean Unpause acknowledged
+---@field delay? number Offset in seconds
+---@field frozen? number Monotonic time at start of buffering
+---@field position? number mpv time-pos for the audio-only UI
+---@field duration? number
+---@field eof? boolean
+---@field device_paused? boolean
 local Audio = {}
 Audio.__index = Audio
 
@@ -45,11 +77,12 @@ end
 
 function Audio:timeout()
   if self.closed then return end
-  self.timer:start(5000, 0, function() self:fail(self.msg.mpv_timeout) end)
+  self.timer:start(self.network and self.network.timeout or 5000, 0, function() self:fail(self.msg.mpv_timeout) end)
 end
 
 -- Invalidate seek replies and samples still in flight on pause or rapid seeks.
 function Audio:hold()
+  self.stalled, self.frozen = false, nil
   self.generation = self.generation + 1
   self.target, self.ack, self.ready, self.running = nil, false, false, false
   self.anchor, self.sample, self.pts = nil, nil, nil
@@ -62,6 +95,16 @@ function Audio:locate()
   if not self.loaded or not self.target or self.closed then return end
   self:timeout()
   local offset = math.max(0, self.target - self.delay)
+  -- A fresh stream is already at zero. Some HTTP endpoints reject even a zero seek.
+  if self.network and not self.started then
+    self.started = true
+    if offset == 0 then
+      self.timer:stop()
+      self.ready = true
+      if self.solo and not self.stay_paused then self:clock() end
+      return
+    end
+  end
   self:send({ 'seek', offset, 'absolute+exact' }, self.generation * 2)
 end
 
@@ -72,11 +115,30 @@ function Audio:cue(pos, delay_ms, paused)
   self:locate()
 end
 
+---Freeze interpolation for both mpv cache starvation and video stalls.
+---Only the latter is a user pause from the perspective of mpv.
+---@param video boolean
+---@param waiting boolean
+function Audio:buffer(video, waiting)
+  local key = video and 'stalled' or 'buffering'
+  if self.closed or not self.network or self[key] == waiting then return end
+  self[key] = waiting
+  if video and self.running then self:set('pause', waiting) end
+  if self.stalled or self.buffering then
+    self.frozen = self.frozen or now()
+  elseif self.frozen then
+    local gap = now() - self.frozen
+    if self.anchor then self.anchor = self.anchor + gap end
+    if self.sample then self.sample = self.sample + gap end
+    self.frozen = nil
+  end
+end
+
 -- In the foreground the first PNG releases the clock. In the background the
 -- timer does so after the mpv seek. A positive delay may require silence
 -- at the start of the clip rather than a negative seek.
 function Audio:clock()
-  if self.closed or not self.ready then return nil end
+  if self.closed or not self.ready or self.frozen then return nil end
   local t = now()
   if not self.anchor then
     self.anchor = t
@@ -111,6 +173,8 @@ function Audio:message(msg, received)
       -- Audio-only playback does not have a video frame to release the clock.
       if self.solo and not self.stay_paused then self:clock() end
     end
+  elseif event == 'property-change' and msg.name == 'paused-for-cache' then
+    self:buffer(false, msg.data == true)
   elseif event == 'property-change' and msg.name == 'duration' then
     if type(msg.data) == 'number' and msg.data > 0 then self.duration = msg.data end
   elseif event == 'property-change' and msg.name == 'time-pos' then
@@ -122,7 +186,7 @@ function Audio:message(msg, received)
   elseif event == 'property-change' and msg.name == 'audio-pts' then
     -- Between audio updates, interpolate with monotonic time. Keep advancing
     -- from the last sample if the audio track ends before the video.
-    if self.running and type(msg.data) == 'number' then
+    if self.running and not self.frozen and type(msg.data) == 'number' then
       self.pts, self.sample = msg.data, received
     end
   elseif id == 1 then
@@ -132,6 +196,7 @@ function Audio:message(msg, received)
     self.timer:stop()
     self.loaded = true
     self:send({ 'observe_property', 1, 'audio-pts' })
+    if self.network then self:send({ 'observe_property', 6, 'paused-for-cache' }) end
     if self.solo then
       self:send({ 'observe_property', 2, 'time-pos' })
       self:send({ 'observe_property', 3, 'duration' })
@@ -145,6 +210,7 @@ function Audio:message(msg, received)
   elseif id == self.generation * 2 + 1 and self.target then
     if msg.error ~= 'success' then return self:fail(self.msg.mpv_resume) end
     self.running = true
+    if self.stalled then self:set('pause', true) end
   elseif id == 0 and msg.error ~= 'success' then
     self:fail(self.msg.mpv_command)
   end
@@ -166,7 +232,11 @@ function Audio:read(data)
   end
 end
 
-function Audio.open(path, cfg, failure, solo, msg)
+---@param path string|VideoPreview.Stream
+---@param network? VideoPreview.Network
+---@return VideoPreview.Audio? audio
+---@return string? error
+function Audio.open(path, cfg, failure, solo, msg, network)
   msg = msg or i18n.get()
   if vim.fn.executable(cfg.mpv) ~= 1 then return nil, msg.missing_exe:format(cfg.mpv) end
   if not uv.socketpair or vim.fn.has('win32') == 1 then
@@ -181,13 +251,20 @@ function Audio.open(path, cfg, failure, solo, msg)
     '--no-autoload-files', '--no-embeddedfonts', '--no-save-watch-history',
     '--no-video', '--audio-display=no', '--audio-file-auto=no',
     '--no-sub', '--sub-auto=no', '--no-osc', '--osd-level=0',
-    '--cache=no', '--cache-on-disk=no', '--resume-playback=no',
+    '--cache-on-disk=no', '--resume-playback=no',
     '--save-position-on-quit=no', '--keep-open=yes', '--pause=yes',
     -- mpv requires volume-max >= 100. The player also enforces smaller caps.
     '--volume-max=' .. math.max(100, cfg.volume_max),
     '--volume=' .. cfg.volume, '--mute=' .. (cfg.muted and 'yes' or 'no'),
-    '--input-ipc-client=fd://3', '--', path,
+    '--input-ipc-client=fd://3',
   }
+  if network then
+    vim.list_extend(args, http.mpv(path, network))
+    path = path.url
+  else
+    args[#args + 1] = '--cache=no'
+  end
+  vim.list_extend(args, { '--', path })
   local fds = uv.socketpair(nil, nil, { nonblock = true }, {})
   if not fds then return nil, msg.mpv_pipe_create end
   local self = setmetatable({
@@ -195,6 +272,7 @@ function Audio.open(path, cfg, failure, solo, msg)
     pipe = uv.new_pipe(false),
     generation = 0,
     pending = '',
+    network = network,
     failure = failure,
     solo = solo,
     msg = msg,

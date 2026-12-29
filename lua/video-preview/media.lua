@@ -2,7 +2,19 @@
 -- attachment payloads, or arbitrary (potentially very large) tags.
 local i18n = require('video-preview.i18n')
 local PNG = require('video-preview.png')
+local http = require('video-preview.http')
 local M = {}
+
+---@class VideoPreview.MediaInfo
+---@field video? boolean
+---@field audio? boolean
+---@field duration? number Seconds
+---@field audio_duration? number
+---@field video_duration? number
+---@field tags? table<string,string>
+---@field details? string
+---@field cover? integer Embedded image stream index
+
 
 function M.environment()
   local env = vim.fn.environ()
@@ -26,6 +38,7 @@ local function duration(value)
   if n and n > 0 and n < math.huge then return n end
 end
 
+---@return VideoPreview.MediaInfo
 function M.describe(info, language)
   local msg = i18n.get(language)
   local format = info.format or {}
@@ -63,9 +76,9 @@ function M.describe(info, language)
   return media
 end
 
-local function run(cmd, callback)
+local function run(cmd, timeout, callback)
   local ok, job = pcall(vim.system, cmd, {
-    env = M.environment(), clear_env = true, timeout = 5000, stderr = false, text = false,
+    env = M.environment(), clear_env = true, timeout = timeout, stderr = false, text = false,
   }, vim.schedule_wrap(function(result)
     callback(result.code == 0 and result.stdout or nil)
   end))
@@ -74,12 +87,14 @@ end
 
 function M.probe(path, cfg, callback)
   if not cfg.ffprobe or vim.fn.executable(cfg.ffprobe) ~= 1 then return end
-  return run({
-    cfg.ffprobe, '-v', 'error', '-protocol_whitelist', 'file', '-show_entries',
+  local input, url = http.input(path, cfg)
+  local cmd = vim.list_extend({ cfg.ffprobe, '-v', 'error' }, input)
+  vim.list_extend(cmd, { '-show_entries',
     'stream=index,codec_type,codec_name,sample_rate,channels,duration:stream_disposition=attached_pic,timed_thumbnails'
     .. ':stream_tags=title,artist,album,comment:format=duration:format_tags=title,artist,album',
-    '-of', 'json', path,
-  }, function(bytes)
+    '-of', 'json', url,
+  })
+  return run(cmd, type(path) == 'table' and cfg.network.timeout or 5000, function(bytes)
     local ok, info = pcall(vim.json.decode, bytes or '')
     if ok and type(info) == 'table' then callback(M.describe(info, cfg.language)) else callback(nil) end
   end)
@@ -88,13 +103,15 @@ end
 -- An attached picture is a single stream, independent of the playback cursor.
 -- Decode it once and reuse its placement even after seeks or a replay.
 function M.cover(path, cfg, index, callback)
-  return run({
-    cfg.ffmpeg, '-nostdin', '-v', 'error', '-protocol_whitelist', 'file',
-    '-threads', '1', '-i', path, '-map', '0:' .. index, '-an', '-sn', '-dn',
+  local input, url = http.input(path, cfg)
+  local cmd = vim.list_extend({ cfg.ffmpeg, '-nostdin', '-v', 'error' }, input)
+  vim.list_extend(cmd, {
+    '-threads', '1', '-i', url, '-map', '0:' .. index, '-an', '-sn', '-dn',
     '-frames:v', '1', '-filter_threads', '1', '-vf',
     'scale=512:512:force_original_aspect_ratio=decrease,setsar=1',
     '-pix_fmt', 'rgb24', '-c:v', 'png', '-threads', '1', '-f', 'image2pipe', 'pipe:1',
-  }, function(bytes)
+  })
+  return run(cmd, type(path) == 'table' and cfg.network.timeout or 5000, function(bytes)
     local parser = PNG.new(2 * 1024 * 1024, i18n.get(cfg.language))
     local ok, frame = pcall(parser.take, parser, bytes)
     callback(ok and frame or nil)

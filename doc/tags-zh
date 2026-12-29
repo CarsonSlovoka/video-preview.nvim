@@ -25,6 +25,7 @@ video-preview-language	video-preview.zhx	/*video-preview-language*
 video-preview-lifecycle	video-preview.zhx	/*video-preview-lifecycle*
 video-preview-lua	video-preview.zhx	/*video-preview-lua*
 video-preview-modes	video-preview.zhx	/*video-preview-modes*
+video-preview-network	video-preview.zhx	/*video-preview-network*
 video-preview-options	video-preview.zhx	/*video-preview-options*
 video-preview-quickstart	video-preview.zhx	/*video-preview-quickstart*
 video-preview-setup	video-preview.zhx	/*video-preview-setup*
@@ -34,7 +35,10 @@ video-preview-viewbox	video-preview.zhx	/*video-preview-viewbox*
 video-preview.list()	video-preview.zhx	/*video-preview.list()*
 video-preview.nvim	video-preview.zhx	/*video-preview.nvim*
 video-preview.open()	video-preview.zhx	/*video-preview.open()*
+video-preview.open_clipboard()	video-preview.zhx	/*video-preview.open_clipboard()*
+video-preview.open_under_cursor()	video-preview.zhx	/*video-preview.open_under_cursor()*
 video-preview.setup()	video-preview.zhx	/*video-preview.setup()*
+video-preview.source_quality()	video-preview.zhx	/*video-preview.source_quality()*
 video-preview.status()	video-preview.zhx	/*video-preview.status()*
 video-preview.zhx	video-preview.zhx	/*video-preview.zhx*
 videopreview.nvim	video-preview.zhx	/*videopreview.nvim*
