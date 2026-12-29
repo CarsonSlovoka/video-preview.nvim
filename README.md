@@ -95,6 +95,18 @@ YouTube 解析使用 Node.js 22 以上和與 yt-dlp 相容的 `yt-dlp-ejs`。Nod
 
 可直接貼上含 `%20`、`&`、`#` 的網址，不加引號。URL 裡的空格請先編碼。本機路徑仍可 Tab 補全。省略來源時可重開目前播放器的原始來源
 
+### 長片的解析時間
+
+舊版將網站解析與串流讀取共用 15 秒逾時。現在 `network.ytdlp.timeout` 獨立控制整次網站解析，預設 60 秒。`network.timeout` 仍控制單次網路讀取、媒體探測及播放停滯。只有出現「網站解析逾時」才需要先調整前者。若解析仍需更久，可將以下設定併入既有的 `setup()`
+
+```lua
+require('video-preview').setup({
+  network = { ytdlp = { timeout = 90000 } },
+})
+```
+
+yt-dlp 只輸出標題、時間、縮圖連結與播放所需的串流欄位，不回傳完整分段表。16 MiB 限制只套用到精簡後的 JSON，與影片檔案大小或片長無關。若 `:messages` 顯示 HTTP 403 或 429，表示服務端或網路代理拒絕請求，延長逾時無法解除限制。請確認原始網址的公開播放權限及本機網路。若有憑證錯誤，請檢查本機信任的憑證與 `SSL_CERT_FILE`，不要關閉 TLS 驗證
+
 ### 來源畫質與切換
 
 按 `S` 開啟 `vim.ui.select`，選擇最高、最低或網站提供的實際高度。選單的星號標示目前的設定，資訊列的 `720p` 等數字代表實際選取的來源。取消不變更播放。可在 `keymaps.source_quality` 改鍵，若先前已將 `S` 指派給其他動作，請改鍵或設為 `false`
@@ -152,7 +164,7 @@ end)
 | `network` 欄位 | 預設 | 用途 |
 | --- | --- | --- |
 | `enabled` | `true` | 設為 `false` 僅允許本機播放 |
-| `timeout` | 15000 | 單一解析或探測工作的毫秒上限，也用於串流讀取和進度停滯偵測，範圍 100 至 600000 |
+| `timeout` | 15000 | 單次讀取或探測工作的毫秒上限，也用於串流讀取和進度停滯偵測，範圍 100 至 600000 |
 | `cache.enabled` | `true` | 啟用 mpv 網路預讀 |
 | `cache.max_bytes` | 33554432 | 每個 mpv 的前向封包快取設定，1 至 2147483647 位元組，預設 32 MiB。解碼器、PNG 與終端機另佔記憶體 |
 | `reconnect.enabled` | `true` | 在連線或串流失敗時重試 |
@@ -160,6 +172,7 @@ end)
 | `reconnect.delay` | 1000 | 每次重試間隔，0 至 60000 毫秒 |
 | `ytdlp.enabled` | `true` | 設為 `false` 可保留直連並停用網站解析 |
 | `ytdlp.executable` | `'yt-dlp'` | 命令名稱或完整路徑 |
+| `ytdlp.timeout` | 60000 | yt-dlp 整次解析的逾時，100 至 600000 毫秒 |
 | `ytdlp.quality` | `'720p'` | 來源畫質偏好，可由 `open` 單次覆寫 |
 | `ytdlp.thumbnail` | `true` | 在純音訊介面顯示網站縮圖，另需 `audio.cover`、FFmpeg 和圖形支援 |
 | `ytdlp.playlist` | `false` | 本階段僅接受 `false`，避免載入整份清單 |
@@ -187,12 +200,12 @@ end)
 ```sh
 dest="${XDG_DATA_HOME:-$HOME/.local/share}/${NVIM_APPNAME:-nvim}/site/pack/local/start"
 mkdir -p "$dest"
-unzip video-preview.nvim-unreleased.zip -d "$dest"
+unzip video-preview.nvim-speed-unreleased.zip -d "$dest"
 ```
 
 若已安裝舊版，解壓縮時確認覆蓋同名檔案，完成後重新啟動 Neovim
 
-更新時請解壓縮整個插件目錄，包含 `lua/video-preview/`、`plugin/` 和 `doc/`。保留原本的預設語言與按鍵，新增的來源畫質鍵為 `S`
+更新時請解壓縮整個插件目錄，包含 `lua/video-preview/`、`plugin/` 和 `doc/`。保留原本的預設語言與按鍵，新增 `S` 切換來源畫質，`,`、`.`、`s`、`Backspace` 控制倍速
 
 若有自訂資料目錄，可以在 Neovim 查詢實際安裝位置
 
@@ -283,6 +296,7 @@ ZIP 已附 `doc/tags` 和 `doc/tags-zh`，解壓安裝後重新啟動 Neovim 即
 - `:VideoPreviewInfo [buffer 編號]`　顯示或隱藏影片資訊列
 - `:VideoPreviewHide`　隱藏播放器，保留目前的播放或暫停狀態
 - `:VideoPreviewShow`　回到原本的播放器，顯示目前進度
+- `:VideoPreviewSpeed [倍速]`　輸入播放倍速，省略時開啟輸入提示
 - `:VideoPreviewSeek [時間]`　跳到指定時間，省略時開啟輸入提示
 - `:VideoPreviewViewBox [X Y [縮放]]`　設定可視區，省略參數時開啟輸入提示
 - `:VideoPreviewToggle`　暫停或繼續播放，不改變目前的視窗
@@ -508,7 +522,7 @@ require('video-preview').setup({ keymaps = false })
 
 #### 完整動作名稱與預設值
 
-`lua/video-preview/keymaps.lua` 集中管理下列 31 個動作的預設鍵。一般只需設定想修改的幾項
+`lua/video-preview/keymaps.lua` 集中管理下列 35 個動作的預設鍵。一般只需設定想修改的幾項
 
 ```lua
 require('video-preview').setup({
@@ -520,6 +534,10 @@ require('video-preview').setup({
     seek_backward = 'h',
     seek_forward = 'l',
     seek_to = 't',
+    speed_down = ',',
+    speed_up = '.',
+    speed_reset = '<BS>',
+    speed = 's',
     restart = 'r',
     escape = '<Esc>',
     stop = 'q',
@@ -608,6 +626,42 @@ require('video-preview').setup({
 播放結束時保留歌曲資訊或影片最後一張畫面，按 Space 或 r 從頭播放
 
 調整視窗或終端機大小時，插件會重新計算圖片位置
+
+### 動態調整播放速度
+
+影片與純音訊、網路與本機都能獨立調速。按小寫 `s` 輸入 `1.37` 或 `1.37x` 後按 Enter，取消或留空維持原值。大寫 `S` 仍然是來源畫質。資訊列及純音訊介面顯示目前倍速
+
+| 按鍵 | `keymaps` 動作 | 預設效果 |
+| --- | --- | --- |
+| `,` | `speed_down` | 減少 0.25 倍 |
+| `.` | `speed_up` | 增加 0.25 倍，`2.` 一次增加 0.5 倍 |
+| Backspace | `speed_reset` | 回到 1 倍 |
+| `s` | `speed` | 自訂倍速 |
+
+```vim
+:VideoPreviewSpeed 1.5
+:VideoPreviewSpeed 0.75
+:VideoPreviewSpeed 1
+:VideoPreviewSpeed
+```
+
+```lua
+local video = require('video-preview')
+video.setup({
+  speed = { min = 0.25, max = 4, initial = 1, step = 0.1 },
+})
+local ok, buf = video.open('~/Movies/demo.mov', { speed = 1.25, audio = true })
+if ok then
+  video.speed(1.75, buf)
+  vim.print(video.status(buf).speed)
+end
+```
+
+預設範圍 0.25 至 4 倍，`setup.speed` 可在 0.1 至 8 之間設定上下限，須包含 1 且下限小於上限。`initial` 須在範圍內，`step` 接受 0.001 至 8。輸入值可獨立於步進。按鍵增減會停在邊界，直接輸入超出範圍的數值會保留原值並提示。若既有映射使用相同按鍵，請在 `keymaps` 覆寫或停用對應動作
+
+`video.speed(value, buf)` 設定絕對倍速，省略 `value` 或傳入 nil 開啟輸入框。省略 `buf` 控制目前或最近的播放器。暫停時變速不會自行播放，跳轉、背景播放、切換來源畫質與重連都保留倍速。跳轉仍使用原始媒體時間
+
+變速時直接調整每個播放器的時鐘與 mpv 的 speed，啟用音高校正。一般調速不會重開解碼器，也不會建立轉檔或影音暫存檔。高倍速需要更多網路流量及解碼效能，音質可能改變。畫面跟不上時可降低來源畫質、PNG 輸出尺寸或 fps
 
 ### 輸入播放時間
 
@@ -724,7 +778,7 @@ require('video-preview').setup({
   language = 'zh_TW',
   display = 'buffer',
   default_keymaps = true,
-  keymaps = {},  -- 使用上方的 31 個預設動作，這裡只填需要覆蓋的項目
+  keymaps = {},  -- 使用上方的 35 個預設動作，這裡只填需要覆蓋的項目
   mode = 'normal',
   show_info = true,
   fullscreen = {
@@ -751,10 +805,11 @@ require('video-preview').setup({
     cache = { enabled = true, max_bytes = 33554432 },
     reconnect = { enabled = true, attempts = 3, delay = 1000 },
     ytdlp = {
-      enabled = true, executable = 'yt-dlp',
+      enabled = true, executable = 'yt-dlp', timeout = 60000,
       quality = '720p', playlist = false, thumbnail = true,
     },
   },
+  speed = { min = 0.25, max = 4, initial = 1, step = 0.25 },
   fps = 15,
   width = 640,
   height = 360,
@@ -1110,7 +1165,7 @@ vim.ui.img 仍是實驗性 API，升級 Neovim 後可用 `:help vim.ui.img` 查�
 python3 tests/network.py
 ```
 
-測試在記憶體中產生影音，僅監聽 `127.0.0.1` 的隨機連接埠，使用 mpv 的空音訊輸出並攔截終端機傳輸。涵蓋 HTTP 直連、音軌與縮圖、畫質切換、緩衝、重試、逾時與資源清理。分離音軌和多畫質由測試解析器提供。若已安裝 yt-dlp，另以實際解析器開啟本機 HTML5 網頁。此測試不會連往 YouTube，也不驗證實體喇叭或終端機顯示
+測試在記憶體中產生影音，僅監聽 `127.0.0.1` 的隨機連接埠，使用 mpv 的空音訊輸出並攔截終端機傳輸。涵蓋 HTTP 直連、26 分 32 秒長片跳轉、音軌與縮圖、倍速、畫質切換、緩衝、重試、逾時與資源清理。分離音軌和多畫質由測試解析器提供。若已安裝 yt-dlp，另以實際解析器開啟本機 HTML5 網頁。此測試不會連往 YouTube，也不驗證實體喇叭或終端機顯示
 
 在插件根目錄執行。環境檢查測試會模擬外部工具和終端機回應，不需要影音檔案
 
@@ -1138,6 +1193,7 @@ nvim --clean -i NONE -l tests/keymaps.lua
 nvim --clean -i NONE -l tests/run.lua
 nvim --clean -i NONE -l tests/render.lua
 nvim --clean -i NONE -l tests/run.lua "$HOME/Movies/demo.mov"
+nvim --clean -i NONE -l tests/speed.lua "$HOME/Movies/demo.mov" "$HOME/Music/audio-only.mp4"
 nvim --clean -i NONE -l tests/audio.lua "$HOME/Movies/demo.mov" "$HOME/Movies/silent.mp4"
 nvim --clean -i NONE -l tests/music.lua "$HOME/Music/cover.m4a" "$HOME/Music/audio-only.mp4"
 nvim --clean -i NONE -l tests/buffers.lua "$HOME/Movies/demo.mov" "$HOME/Music/audio-only.mp4"

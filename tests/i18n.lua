@@ -64,7 +64,7 @@ for name, cmd in pairs(commands()) do
     assert(cmd.callback == first[name].callback and cmd.nargs == first[name].nargs)
   end
 end
-assert(count == 14)
+assert(count == 15)
 local replacement = function() end
 api.nvim_create_user_command('VideoPreviewInfo', replacement, { desc = 'Custom' })
 api.nvim_del_user_command('VideoPreviewHide')

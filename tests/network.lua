@@ -19,7 +19,8 @@ uv.spawn = function(exe, opts, done)
     has(args, '--demuxer-max-bytes=33554432')
     table.insert(args, 1, '--ao=null')
   elseif exe == 'ffprobe' or exe == 'ffmpeg' then
-    has(args, 'http,https,tcp,tls')
+    assert(vim.tbl_contains(args, 'http,https,tcp,tls')
+      or vim.tbl_contains(args, 'http,https,tcp,tls,httpproxy'))
     if exe == 'ffmpeg' then assert(args[#args] == 'pipe:1') end
   end
   launches[exe] = (launches[exe] or 0) + 1
@@ -54,6 +55,11 @@ for _, bad in ipairs({ { extra = true }, { timeout = -1 }, { cache = { max_bytes
 end
 assert(video._get_config().network.ytdlp.executable == arg[1])
 local net = video._get_config().network
+assert(net.ytdlp.timeout == 60000 and net.timeout == 15000)
+assert(not pcall(video.setup, { network = { ytdlp = { timeout = 99 } } }))
+local argv = yt.args(net, base .. '/watch')
+has(argv, '--print')
+assert(not vim.tbl_contains(argv, '--dump-single-json'))
 for _, url in ipairs({ 'https://youtube.com/watch?v=x&list=a', 'https://www.youtube.com/shorts/id',
   'https://youtu.be/id?t=2', 'https://m.youtube.com/watch?v=id' }) do
   assert(src.new(url, {}, net, msg).route == 'site')
@@ -91,6 +97,11 @@ wait(function(s) return s.audio.pts and s.position > 0.35 end, 'direct')
 assert(not video.status().path and video.status().source.kind == 'direct')
 assert(not vim.inspect(video.list()):find('secret') and not api.nvim_buf_get_name(0):find('secret'))
 assert(not launches[arg[1]])
+local nff, nmp = launches.ffmpeg, launches.mpv
+assert(video.speed(1.5) == 1.5)
+wait(function(v) return v.position > 0.8 and v.audio.pts > 0.6 end, 'online rate')
+assert(nff == launches.ffmpeg and nmp == launches.mpv)
+video.speed(1)
 assert(video.seek_to('3.2'))
 wait(function(s) return s.position > 3.4 and s.audio.pts > 3 end, 'seek')
 video.hide()
@@ -115,6 +126,7 @@ local s = video.status()
 assert(s.title == 'Loopback demo' and s.source.selected == '180p')
 assert(vim.deep_equal(s.source.choices, { '360p', '180p' }))
 video.toggle()
+video.speed(1.25)
 video.volume(-10)
 video.mute()
 assert(video.seek_to(2))
@@ -129,7 +141,7 @@ api.nvim_feedkeys('S', 'mx', false)
 vim.ui.select = menu
 wait(function(v) return v.source.selected == '360p' and v.audio.ready and not v.decoding end, 'switch')
 local changed = video.status()
-assert(changed.paused and changed.position == 2 and changed.width == s.width)
+assert(changed.speed == 1.25 and changed.paused and changed.position == 2 and changed.width == s.width)
 assert(changed.audio.volume == 70 and changed.audio.muted)
 video.toggle()
 wait(function(v) return v.position > 2.2 end, 'resume')
@@ -155,6 +167,7 @@ local pos = video.status().position
 assert(uv.kill(assert(decoder()), 'sigkill'))
 wait(function(v) return launches[arg[1]] == 2 and v.position > pos + 0.2 and v.audio.pts end, 'recover')
 assert(video.status().source.selected == '180p' and video.status().audio.muted)
+assert(video.status().speed == 1.25)
 print('PASS decoder stall pauses audio, recovery re-resolves while preserving time and quality')
 stop()
 local read = vim.fn.getreg
@@ -180,6 +193,31 @@ assert(not video.status() and not notices[1]:find('secret'))
 notices = {}
 stop()
 print('PASS cancellation during extraction and probing, timeout, process cleanup')
+video.setup(opts)
+assert(video.open(base .. '/long-film', { source = 'site', audio = false, speed = 1.5 }))
+wait(function(s) return s.duration == 1592 and s.position > 0.1 end, 'long recording')
+assert(video.seek_to('25:30'))
+wait(function(s) return s.position > 1530.2 and s.speed == 1.5 end, 'late seek')
+stop()
+print('PASS 26:32 memory-only VOD at 1.5x and seek to 25:30')
+for _, case in ipairs({ { 'blocked-stream', msg.net_refused }, { 'slow', msg.net_extract_timeout }, { 'large-metadata', msg.net_size },
+  { 'denied',         msg.net_refused } }) do
+  video.setup({
+    language = 'en',
+    check_terminal = false,
+    network = {
+      reconnect = { enabled = false },
+      ytdlp = { executable = arg[1], timeout = case[1] == 'slow' and 250 or 5000 }
+    }
+  })
+  assert(video.open(base .. '/' .. case[1], { source = 'site', audio = false }))
+  assert(vim.wait(6500, function() return #notices == 1 end))
+  assert(not video.status() and notices[1]:find(case[2], 1, true) and not notices[1]:find('secret'),
+    vim.inspect(notices))
+  notices = {}
+  stop()
+end
+print('PASS extractor timeout, oversized metadata and redacted 403 diagnostics')
 if arg[2] ~= '' then
   opts.network.ytdlp.executable = arg[2]
   video.setup(opts)

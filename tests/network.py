@@ -17,12 +17,18 @@ def fake_extractor(page):
     # separate integration case. Both must use the same CLI and JSON path.
     assert all(opt in sys.argv for opt in (
         "--ignore-config", "--no-cache-dir", "--simulate", "--no-playlist",
-        "--no-cookies-from-browser", "--no-plugin-dirs", "--dump-single-json"))
+        "--no-cookies-from-browser", "--no-plugin-dirs", "--print"))
     base = os.environ["VP_TEST_SERVER"]
     assert page.startswith(base + "/")
+    if page.endswith("large-metadata"):
+        print(" " * (16 * 1024 * 1024 + 1))
+        return
+    if page.endswith("denied"):
+        print("HTTP Error 403: Forbidden secret", file=sys.stderr)
+        sys.exit(1)
     if page.endswith("slow"):
         time.sleep(5)
-    print(json.dumps({
+    item = {
         "title": "Loopback demo", "uploader": "Test", "duration": 10,
         "thumbnail": base + "/cover.png",
         "http_headers": {"Referer": base + "/watch", "Cookie": "not-for-playback"},
@@ -33,7 +39,16 @@ def fake_extractor(page):
             {"vcodec": "h264", "acodec": "none", "height": 360, "fps": 15,
              "url": base + "/large.mp4?token=secret"},
         ],
-    }))
+    }
+    if page.endswith("long-film"):
+        item["duration"] = 1592
+        item["formats"] = [{"url": base + "/long.mp4", "height": 90,
+                            "vcodec": "h264", "acodec": "none"}]
+    if page.endswith("blocked-stream"):
+        item["formats"] = [{"url": base + "/denied.mp4?token=secret",
+                            "vcodec": "h264", "acodec": "none"}]
+    formats = item.pop("formats")
+    print(json.dumps({"item": item, "formats": formats}))
 
 
 def ffmpeg(*args):
@@ -65,6 +80,8 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/small.mp4", "/large.mp4", "/sound.mp4", "/cover.png"):
             if self.headers.get("Cookie") or not self.headers.get("Referer"):
                 return self.send_error(403)
+        if path == "/denied.mp4":
+            return self.send_error(403)
         if path == "/once.mp4":
             if self.server.fail_once:
                 self.server.fail_once = False
@@ -101,10 +118,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    if "--dump-single-json" in sys.argv:
+    if "--print" in sys.argv:
         fake_extractor(sys.argv[-1])
         sys.exit(0)
     data = {
+        "/long.mp4": ffmpeg("-f", "lavfi", "-i", "testsrc2=size=160x90:rate=2",
+                            "-t", "1592", "-c:v", "libx264", "-g", "10", "-preset", "ultrafast",
+                            "-movflags", "frag_keyframe+empty_moov", "-f", "mp4"),
         "/movie.mp4": movie(360), "/audio.mp4": movie(), "/sound.mp4": movie(),
         "/small.mp4": movie(180, False), "/large.mp4": movie(360, False),
         "/cover.png": ffmpeg("-f", "lavfi", "-i", "color=c=blue:s=96x64",

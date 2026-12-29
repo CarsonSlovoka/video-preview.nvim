@@ -87,6 +87,10 @@ define('VideoPreviewStopAll', function()
   require('video-preview').stop_all()
 end, { desc = 'cmd_all' })
 
+define('VideoPreviewSpeed', function(args)
+  require('video-preview').speed(args.args ~= '' and args.args or nil)
+end, { nargs = '?', desc = 'key_speed' })
+
 define('VideoPreviewSeek', function(args)
   require('video-preview').seek_to(args.args ~= '' and args.args or nil)
 end, { nargs = '?', desc = 'cmd_seek' })

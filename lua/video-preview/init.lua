@@ -15,6 +15,7 @@ local modes = { buffer = true, split = true, vsplit = true, tab = true, float = 
 local refresh, recover, load_network
 
 ---@class VideoPreview.OpenOptions
+---@field speed? number Initial playback rate for this player
 ---@field language? string
 ---@field display? 'buffer'|'split'|'vsplit'|'tab'|'float'
 ---@field mode? 'normal'|'clean'|'fullscreen'
@@ -25,6 +26,7 @@ local refresh, recover, load_network
 ---@field quality? string 'best', 'worst' or a height cap such as '720p'
 
 ---@class VideoPreview.Player
+---@field tempo VideoPreview.Tempo Shared media clock for foreground and background
 ---@field buf integer Owner buffer (also when fullscreen)
 ---@field cfg table Private configuration snapshot
 ---@field msg table<string,string>
@@ -87,7 +89,7 @@ local refresh, recover, load_network
 ---@field delay integer Audio offset in milliseconds
 ---@field last? number Timestamp of the last presented frame
 ---@field anchor_pos? number Background playback origin in seconds
----@field anchor_time? number Monotonic origin in nanoseconds
+---@field anchor_time? number Background origin in scaled media seconds
 ---@field resync? number Time of last catch-up in nanoseconds
 ---@field auto_paused? boolean Resume on next foreground transition
 
@@ -138,9 +140,16 @@ end
 ---@field timeout? integer Milliseconds
 ---@field cache? {enabled?:boolean, max_bytes?:integer}
 ---@field reconnect? {enabled?:boolean, attempts?:integer, delay?:integer}
----@field ytdlp? {enabled?:boolean, executable?:string, quality?:string, playlist?:false, thumbnail?:boolean}
+---@field ytdlp? {enabled?:boolean, executable?:string, timeout?:integer, quality?:string, playlist?:false, thumbnail?:boolean}
+
+---@class VideoPreview.SpeedOptions
+---@field min? number Lowest rate, at least 0.1
+---@field max? number Highest rate, at most 8
+---@field initial? number Rate on open, default 1
+---@field step? number Positive increment for a single key press
 
 ---@class VideoPreview.Options
+---@field speed? VideoPreview.SpeedOptions
 ---@field language? string
 ---@field network? VideoPreview.NetworkOptions
 ---@field audio? boolean|VideoPreview.AudioOptions
@@ -169,6 +178,7 @@ end
 ---@field check_terminal? boolean
 
 local defaults = {
+  speed = { min = 0.25, max = 4, initial = 1, step = 0.25 },
   language = i18n.default,
   network = source.defaults,
   default_keymaps = true,
@@ -233,7 +243,7 @@ function M.setup(opts)
   end
   opts = vim.deepcopy(opts)
   if type(opts.audio) == 'boolean' then opts.audio = { enabled = opts.audio } end
-  for _, key in ipairs({ 'audio', 'zoom', 'fullscreen', 'osd', 'viewbox' }) do
+  for _, key in ipairs({ 'audio', 'speed', 'zoom', 'fullscreen', 'osd', 'viewbox' }) do
     if opts[key] ~= nil then i18n.check_type(msg, key, opts[key], 'table') end
     for k in pairs(opts[key] or {}) do
       assert(defaults[key][k] ~= nil, msg.unknown_option:format(key .. '.' .. tostring(k)))
@@ -292,6 +302,13 @@ function M.setup(opts)
     a.volume = math.max(a.volume_min, math.min(a.volume_max, a.volume))
   end
   check('volume', a.volume_min, a.volume_max, true, a)
+  local speed = cfg.speed
+  for _, key in ipairs({ 'min', 'max', 'step', 'initial' }) do
+    assert(type(speed[key]) == 'number', msg.speed_bounds)
+  end
+  assert(speed.min >= 0.1 and speed.min <= 1 and speed.max >= 1 and speed.max <= 8
+    and speed.min < speed.max and speed.initial >= speed.min and speed.initial <= speed.max
+    and speed.step >= 0.001 and speed.step <= 32, msg.speed_bounds)
   check('fps', 1, 60, true)
   check('max_width', 16, 7680, true)
   check('max_height', 16, 7680, true)
@@ -420,7 +437,7 @@ local function advance(s)
   if s.audio then
     at = s.audio:clock()
   else
-    at = s.anchor_pos + (uv.hrtime() - s.anchor_time) / 1e9
+    at = s.anchor_pos + (s.tempo:time() - s.anchor_time)
   end
   if not at then return end
   s.pos = math.max(0, at)
@@ -459,9 +476,11 @@ local function check_network(s)
   end
   net.since = net.since or uv.hrtime()
   local ms = (uv.hrtime() - net.since) / 1e6
-  if ms > s.cfg.network.timeout then
+  -- A legitimate frame interval can be several seconds at low FPS and speed.
+  local frame_ms = s.kind == 'video' and 1000 / (s.cfg.fps * s.tempo.rate) or 0
+  if ms > s.cfg.network.timeout + frame_ms then
     recover(s, s.msg.net_timeout)
-  elseif ms > math.max(450, 2000 / s.cfg.fps) or (audio and audio.buffering) then
+  elseif ms > math.max(450, 2 * frame_ms) or (audio and audio.buffering) then
     if s.cancel and audio and audio.running and not audio.buffering then audio:buffer(true, true) end
     if net.state ~= 'buffering' then
       net.state = 'buffering'
@@ -509,7 +528,7 @@ end
 
 local function idle(s)
   s.idle = true
-  s.anchor_pos, s.anchor_time = s.pos, uv.hrtime()
+  s.anchor_pos, s.anchor_time = s.pos, s.tempo:time()
   if not s.paused then s.frame = nil end
   track_progress(s)
   advance(s)
@@ -558,7 +577,7 @@ local function play(s, at, paused, keep_audio, final)
   end
   view.status(s)
   local opts = vim.tbl_extend('force', s.cfg, {
-    crop_zoom = math.max(100, s.zoom), viewbox = s.viewbox, alpha = s.alpha,
+    tempo = s.tempo, crop_zoom = math.max(100, s.zoom), viewbox = s.viewbox, alpha = s.alpha,
   })
   local video = s.path
   if s.net then video = assert(s.net.resolved.video) end
@@ -573,7 +592,8 @@ local function play(s, at, paused, keep_audio, final)
     s.cancel = nil
     if s.net and (problem or frames == 0 or
           (not paused and s.duration and target + frames / s.cfg.fps + 2 < s.duration)) then
-      return recover(s, s.msg.net_stream)
+      local err = (problem == s.msg.net_refused or problem == s.msg.net_tls) and problem or s.msg.net_stream
+      return recover(s, err, false, err == s.msg.net_tls)
     end
     if problem or (frames == 0 and not s.frame) then
       close(s)
@@ -689,6 +709,36 @@ local function prompt(s, opts, accept)
     if not s.closed and input and vim.trim(input) ~= '' then accept(input, s.buf) end
   end)
   return true
+end
+
+---Change the clock and mpv in place, retaining the decoder and network session.
+---@param value? number|string Absolute rate, e.g. 1.25 or '1.25x'. Nil prompts.
+---@param buf? integer
+---@return number|boolean
+function M.speed(value, buf)
+  local s = resolve(buf)
+  if not s then return warn(i18n.get().no_player) end
+  local cfg = s.cfg.speed
+  if value == nil then
+    return prompt(s, {
+      prompt = s.msg.speed_prompt:format(cfg.min, cfg.max) .. ' ',
+      default = ('%g'):format(s.tempo.rate):gsub(',', '.')
+    }, M.speed)
+  end
+  if type(value) == 'string' then
+    local raw = vim.trim(value):gsub('[xX]$', ''):gsub('×$', '')
+    value = raw:match('^%d*%.?%d+$') and tonumber(raw) or nil
+  end
+  if type(value) ~= 'number' or not (value >= cfg.min and value <= cfg.max) then
+    return warn(s.msg.speed_error:format(cfg.min, cfg.max))
+  end
+  if value ~= s.tempo.rate then
+    s.tempo:set(value)
+    if s.audio then s.audio:set('speed', value) end
+    view.status(s)
+  end
+  flash(s, s.msg.speed_value:format(value))
+  return value
 end
 
 function M.seek_to(value, buf)
@@ -906,6 +956,7 @@ end
 ---@field retries integer
 
 ---@class VideoPreview.Status
+---@field speed number Playback multiplier
 ---@field buf integer
 ---@field kind 'loading'|'video'|'audio'
 ---@field path? string Only local files expose a path
@@ -964,6 +1015,7 @@ function M.status(buf)
   end
   return {
     language = s.cfg.language,
+    speed = s.tempo.rate,
     mode = screen.mode(s),
     fullscreen = s.full ~= nil,
     show_info = screen.info(s),
@@ -1099,7 +1151,7 @@ local function begin(s, info)
         return recover(s, message, true)
       end
       audio_error(s, message)
-    end, solo, s.msg, s.net and s.cfg.network)
+    end, solo, s.msg, s.net and s.cfg.network, s.tempo)
     if not s.audio then return audio_error(s, reason) end
   end
   play(s, s.pos, s.paused, false, s.ended)
@@ -1352,6 +1404,11 @@ function M.open(path, opts)
   local cfg = vim.deepcopy(config)
   cfg.language = i18n.resolve(opts.language, cfg.language)
   local msg = i18n.get(cfg.language)
+  local rate = opts.speed
+  if rate == nil then rate = cfg.speed.initial end
+  if type(rate) ~= 'number' or not (rate >= cfg.speed.min and rate <= cfg.speed.max) then
+    return warn(msg.speed_error:format(cfg.speed.min, cfg.speed.max))
+  end
   local sound = opts.audio
   if sound == nil then sound = cfg.audio.enabled end
   i18n.check_type(msg, 'audio', sound, 'boolean')
@@ -1396,6 +1453,7 @@ function M.open(path, opts)
   local levels, base = controls.resolutions(cfg.width, cfg.height, cfg.max_width, cfg.max_height)
   ---@type VideoPreview.Player
   local s = {
+    tempo = require('video-preview.tempo').new(rate),
     buf = buf,
     maps = maps,
     display = display,

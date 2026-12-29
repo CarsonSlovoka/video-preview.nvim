@@ -61,8 +61,9 @@ function M.start(path, cfg, position, single, on_frame, on_end, clock)
   local msg = i18n.get(cfg.language)
   local parser = PNG.new(math.ceil(4.1 * cfg.width * cfg.height) + 65536, msg)
   local proc, status, eof, stopped
-  local errors, count, deadline = '', 0, nil
-  local interval = 1e9 / cfg.fps
+  local errors, count, deadline, network_error = '', 0, nil, nil
+  local tempo = cfg.tempo or require('video-preview.tempo').new()
+  local interval = 1 / cfg.fps
 
   local function cancel()
     if stopped then return end
@@ -85,14 +86,18 @@ function M.start(path, cfg, position, single, on_frame, on_end, clock)
   local function complete()
     if not status or not eof or not err:is_closing() then return end
     if status ~= 0 then
-      finish(errors ~= '' and errors or msg.decode_failed)
+      if type(path) == 'table' then
+        finish(network_error or msg.net_stream)
+      else
+        finish(errors ~= '' and errors or msg.decode_failed)
+      end
     elseif parser:pending() then
       finish(msg.incomplete_png)
     elseif clock and count > 0 then
       -- The last PNG marks the start of the last frame, not its end.
       local t = clock()
       local tail = t and math.min(1 / cfg.fps, position + count / cfg.fps - t) or 0
-      timer:start(math.max(0, math.ceil(tail * 1000)), 0, function() finish() end)
+      timer:start(math.max(0, math.ceil(tail * 1000 / tempo.rate)), 0, function() finish() end)
     else
       finish()
     end
@@ -115,13 +120,17 @@ function M.start(path, cfg, position, single, on_frame, on_end, clock)
     end
     present = function()
       if stopped then return end
+      if not clock then
+        local left = deadline - tempo:time()
+        if left > 0 then return wait(math.min(30, math.ceil(left * 1000 / tempo.rate))) end
+      end
       local drop = false
       if clock then
         local master = clock(stamp)
         if stopped then return end
         if not master then return wait(12) end
         local ahead = stamp - master
-        if ahead > 0.002 then return wait(math.min(30, math.ceil(ahead * 1000))) end
+        if ahead > 0.002 then return wait(math.min(30, math.ceil(ahead * 1000 / tempo.rate))) end
         -- A display stall must not make the audio wait for obsolete PNGs.
         drop = count > 0 and ahead < -math.max(0.08, 1 / cfg.fps)
       end
@@ -130,12 +139,11 @@ function M.start(path, cfg, position, single, on_frame, on_end, clock)
         if not sent then return finish(tostring(problem)) end
       end
       count = count + 1
-      if not clock then deadline = math.max(deadline + interval, uv.hrtime()) end
+      if not clock then deadline = math.max(deadline + interval, tempo:time()) end
       consume()
     end
-    local now = uv.hrtime()
-    deadline = deadline or now
-    wait(clock and 0 or math.max(0, math.ceil((deadline - now) / 1e6)))
+    deadline = deadline or tempo:time()
+    wait(0)
   end
 
   read = function(problem, data)
@@ -165,7 +173,15 @@ function M.start(path, cfg, position, single, on_frame, on_end, clock)
   err:read_start(function(problem, data)
     if stopped then return end
     if data then
-      errors = (errors .. data):sub(-2048)
+      local output = errors .. data
+      if type(path) == 'table' then
+        if output:find('403 Forbidden') or output:find('429 Too Many') then
+          network_error = msg.net_refused
+        elseif output:lower():find('certificate verification') or output:lower():find('certificate verify') then
+          network_error = msg.net_tls
+        end
+      end
+      errors = output:sub(-2048)
     else
       if problem then errors = problem end
       close(err)

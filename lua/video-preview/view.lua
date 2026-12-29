@@ -154,6 +154,7 @@ function M.status(s)
   local state = s.kind == 'loading' and msg.loading or s.ended and msg.ended or s.paused and msg.pause or msg.play
   if s.net and s.net.state then state = msg['net_' .. s.net.state] end
   local text = ('%s  %s / %s'):format(state, player.clock(s.pos), player.clock(s.duration))
+  text = text .. ('  %g×'):format(s.tempo.rate)
   if s.kind == 'video' then
     local input = s.net and s.net.resolved.video
     if input and input.height then text = text .. ('  %dp'):format(input.height) end

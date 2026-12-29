@@ -8,6 +8,7 @@
 :VideoPreviewSeek	video-preview.txt	/*:VideoPreviewSeek*
 :VideoPreviewShow	video-preview.txt	/*:VideoPreviewShow*
 :VideoPreviewSilent	video-preview.txt	/*:VideoPreviewSilent*
+:VideoPreviewSpeed	video-preview.txt	/*:VideoPreviewSpeed*
 :VideoPreviewStop	video-preview.txt	/*:VideoPreviewStop*
 :VideoPreviewStopAll	video-preview.txt	/*:VideoPreviewStopAll*
 :VideoPreviewToggle	video-preview.txt	/*:VideoPreviewToggle*
@@ -29,6 +30,7 @@ video-preview-network	video-preview.txt	/*video-preview-network*
 video-preview-options	video-preview.txt	/*video-preview-options*
 video-preview-quickstart	video-preview.txt	/*video-preview-quickstart*
 video-preview-setup	video-preview.txt	/*video-preview-setup*
+video-preview-speed	video-preview.txt	/*video-preview-speed*
 video-preview-status	video-preview.txt	/*video-preview-status*
 video-preview-troubleshooting	video-preview.txt	/*video-preview-troubleshooting*
 video-preview-viewbox	video-preview.txt	/*video-preview-viewbox*
@@ -39,6 +41,7 @@ video-preview.open_clipboard()	video-preview.txt	/*video-preview.open_clipboard(
 video-preview.open_under_cursor()	video-preview.txt	/*video-preview.open_under_cursor()*
 video-preview.setup()	video-preview.txt	/*video-preview.setup()*
 video-preview.source_quality()	video-preview.txt	/*video-preview.source_quality()*
+video-preview.speed()	video-preview.txt	/*video-preview.speed()*
 video-preview.status()	video-preview.txt	/*video-preview.status()*
 video-preview.txt	video-preview.txt	/*video-preview.txt*
 videopreview.nvim	video-preview.txt	/*videopreview.nvim*

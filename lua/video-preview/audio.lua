@@ -5,6 +5,7 @@ local uv = vim.uv
 local http = require('video-preview.http')
 
 ---@class VideoPreview.Audio
+---@field tempo VideoPreview.Tempo
 ---@field pipe uv.uv_pipe_t Anonymous duplex JSON IPC
 ---@field proc? uv.uv_process_t
 ---@field timer uv.uv_timer_t Startup, seek or delayed release timer
@@ -36,10 +37,6 @@ local http = require('video-preview.http')
 ---@field device_paused? boolean
 local Audio = {}
 Audio.__index = Audio
-
-local function now()
-  return uv.hrtime() / 1e9
-end
 
 local function close(h)
   if h and not h:is_closing() then h:close() end
@@ -125,9 +122,9 @@ function Audio:buffer(video, waiting)
   self[key] = waiting
   if video and self.running then self:set('pause', waiting) end
   if self.stalled or self.buffering then
-    self.frozen = self.frozen or now()
+    self.frozen = self.frozen or self.tempo:time()
   elseif self.frozen then
-    local gap = now() - self.frozen
+    local gap = self.tempo:time() - self.frozen
     if self.anchor then self.anchor = self.anchor + gap end
     if self.sample then self.sample = self.sample + gap end
     self.frozen = nil
@@ -139,21 +136,23 @@ end
 -- at the start of the clip rather than a negative seek.
 function Audio:clock()
   if self.closed or not self.ready or self.frozen then return nil end
-  local t = now()
+  local t = self.tempo:time()
   if not self.anchor then
     self.anchor = t
     local wait = math.max(0, self.delay - self.target)
     local generation = self.generation
     local function resume()
-      if not self.closed and generation == self.generation then
-        self:send({ 'set_property', 'pause', false }, generation * 2 + 1)
+      if self.closed or generation ~= self.generation then return end
+      local left = wait - ((self.frozen or self.tempo:time()) - self.anchor)
+      if left > 0 or self.frozen then
+        -- Check again after rate changes, without changing the seek target.
+        local ms = self.frozen and 30 or math.min(30, math.ceil(left * 1000 / self.tempo.rate))
+        self.timer:start(ms, 0, resume)
+        return
       end
+      self:send({ 'set_property', 'pause', false }, generation * 2 + 1)
     end
-    if wait > 0 then
-      self.timer:start(math.floor(wait * 1000 + 0.5), 0, resume)
-    else
-      resume()
-    end
+    resume()
   end
   if self.sample then return self.pts + self.delay + (t - self.sample) end
   return self.target + (t - self.anchor)
@@ -228,7 +227,7 @@ function Audio:read(data)
     self.pending = self.pending:sub(i + 1)
     local ok, msg = pcall(vim.json.decode, line)
     if not ok or type(msg) ~= 'table' then return self:fail(self.msg.mpv_reply) end
-    self:message(msg, now())
+    self:message(msg, self.tempo:time())
   end
 end
 
@@ -236,7 +235,9 @@ end
 ---@param network? VideoPreview.Network
 ---@return VideoPreview.Audio? audio
 ---@return string? error
-function Audio.open(path, cfg, failure, solo, msg, network)
+---@param tempo? VideoPreview.Tempo
+function Audio.open(path, cfg, failure, solo, msg, network, tempo)
+  tempo = tempo or require('video-preview.tempo').new()
   msg = msg or i18n.get()
   if vim.fn.executable(cfg.mpv) ~= 1 then return nil, msg.missing_exe:format(cfg.mpv) end
   if not uv.socketpair or vim.fn.has('win32') == 1 then
@@ -256,6 +257,7 @@ function Audio.open(path, cfg, failure, solo, msg, network)
     -- mpv requires volume-max >= 100. The player also enforces smaller caps.
     '--volume-max=' .. math.max(100, cfg.volume_max),
     '--volume=' .. cfg.volume, '--mute=' .. (cfg.muted and 'yes' or 'no'),
+    '--audio-pitch-correction=yes', '--speed=' .. (('%.8g'):format(tempo.rate):gsub(',', '.')),
     '--input-ipc-client=fd://3',
   }
   if network then
@@ -272,6 +274,7 @@ function Audio.open(path, cfg, failure, solo, msg, network)
     pipe = uv.new_pipe(false),
     generation = 0,
     pending = '',
+    tempo = tempo,
     network = network,
     failure = failure,
     solo = solo,

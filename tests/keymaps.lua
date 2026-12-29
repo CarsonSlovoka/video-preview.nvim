@@ -6,7 +6,7 @@ local video = require('video-preview')
 local keymaps = require('video-preview.keymaps')
 vim.g.mapleader, vim.g.maplocalleader = ' ', ','
 local defaults = keymaps.resolve(video._get_config())
-assert(vim.tbl_count(defaults) == 31)
+assert(vim.tbl_count(defaults) == 35)
 assert(defaults.toggle.keys[1].lhs == '<Space>' and not defaults.toggle.keys[1].nowait)
 assert(defaults.mute.keys[1].nowait and defaults.pan_right.keys[1].lhs == '<Right>')
 video.setup({ keymaps = { toggle = 'p' } })

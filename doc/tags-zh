@@ -8,6 +8,7 @@
 :VideoPreviewSeek	video-preview.zhx	/*:VideoPreviewSeek*
 :VideoPreviewShow	video-preview.zhx	/*:VideoPreviewShow*
 :VideoPreviewSilent	video-preview.zhx	/*:VideoPreviewSilent*
+:VideoPreviewSpeed	video-preview.zhx	/*:VideoPreviewSpeed*
 :VideoPreviewStop	video-preview.zhx	/*:VideoPreviewStop*
 :VideoPreviewStopAll	video-preview.zhx	/*:VideoPreviewStopAll*
 :VideoPreviewToggle	video-preview.zhx	/*:VideoPreviewToggle*
@@ -29,6 +30,7 @@ video-preview-network	video-preview.zhx	/*video-preview-network*
 video-preview-options	video-preview.zhx	/*video-preview-options*
 video-preview-quickstart	video-preview.zhx	/*video-preview-quickstart*
 video-preview-setup	video-preview.zhx	/*video-preview-setup*
+video-preview-speed	video-preview.zhx	/*video-preview-speed*
 video-preview-status	video-preview.zhx	/*video-preview-status*
 video-preview-troubleshooting	video-preview.zhx	/*video-preview-troubleshooting*
 video-preview-viewbox	video-preview.zhx	/*video-preview-viewbox*
@@ -39,6 +41,7 @@ video-preview.open_clipboard()	video-preview.zhx	/*video-preview.open_clipboard(
 video-preview.open_under_cursor()	video-preview.zhx	/*video-preview.open_under_cursor()*
 video-preview.setup()	video-preview.zhx	/*video-preview.setup()*
 video-preview.source_quality()	video-preview.zhx	/*video-preview.source_quality()*
+video-preview.speed()	video-preview.zhx	/*video-preview.speed()*
 video-preview.status()	video-preview.zhx	/*video-preview.status()*
 video-preview.zhx	video-preview.zhx	/*video-preview.zhx*
 videopreview.nvim	video-preview.zhx	/*videopreview.nvim*

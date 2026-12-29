@@ -1,7 +1,12 @@
 -- Only this module translates a resolved network input into tool arguments.
 -- Local filenames remain strings. A remote URL must never take the file path.
 local M = {}
-local protocols = 'http,https,tcp,tls'
+-- An HTTPS tunnel through a configured HTTP proxy uses FFmpeg's internal
+-- httpproxy protocol. The public input and extractor URLs remain HTTP(S) only.
+local function allowed_protocols()
+  local proxy = vim.env.http_proxy or vim.env.https_proxy or vim.env.HTTP_PROXY or vim.env.HTTPS_PROXY
+  return proxy and proxy ~= '' and 'http,https,tcp,tls,httpproxy' or 'http,https,tcp,tls'
+end
 
 ---@class VideoPreview.Stream
 ---@field url string Original or signed URL, private to one player
@@ -53,8 +58,12 @@ end
 function M.input(input, cfg)
   if type(input) == 'string' then return { '-protocol_whitelist', 'file' }, input end
   assert(M.valid(input.url))
-  local args = { '-protocol_whitelist', protocols, '-rw_timeout', tostring(cfg.network.timeout * 1000) }
-  if input.url:lower():match('^https:') then vim.list_extend(args, { '-tls_verify', '1' }) end
+  local args = { '-protocol_whitelist', allowed_protocols(), '-rw_timeout', tostring(cfg.network.timeout * 1000) }
+  if input.url:lower():match('^https:') then
+    vim.list_extend(args, { '-tls_verify', '1' })
+    local ca = vim.env.SSL_CERT_FILE
+    if ca and ca ~= '' then vim.list_extend(args, { '-ca_file', ca }) end
+  end
   local headers = {}
   for key, value in pairs(input.headers) do
     headers[#headers + 1] = key .. ': ' .. value .. '\r\n'
@@ -68,6 +77,7 @@ end
 ---@return string[]
 function M.mpv(stream, network)
   assert(M.valid(stream.url))
+  local protocols = allowed_protocols()
   local args = {
     '--access-references=no', '--demuxer=lavf', '--tls-verify=yes',
     '--demuxer-lavf-o=protocol_whitelist=%' .. #protocols .. '%' .. protocols,
@@ -76,6 +86,8 @@ function M.mpv(stream, network)
     '--demuxer-max-bytes=' .. network.cache.max_bytes, '--demuxer-max-back-bytes=0',
     '--cache-pause=yes',
   }
+  local ca = vim.env.SSL_CERT_FILE
+  if ca and ca ~= '' then args[#args + 1] = '--tls-ca-file=' .. ca end
   for key, value in pairs(stream.headers) do
     -- -append accepts one string, even if it contains commas.
     args[#args + 1] = '--http-header-fields-append=' .. key .. ': ' .. value

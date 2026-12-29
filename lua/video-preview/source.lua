@@ -8,7 +8,7 @@ local M = {}
 ---@field timeout integer Milliseconds per operation
 ---@field cache {enabled:boolean, max_bytes:integer} Forward packet buffer in mpv
 ---@field reconnect {enabled:boolean, attempts:integer, delay:integer}
----@field ytdlp {enabled:boolean, executable:string, quality:string, playlist:false, thumbnail:boolean}
+---@field ytdlp {enabled:boolean, executable:string, timeout:integer, quality:string, playlist:false, thumbnail:boolean}
 
 ---@class VideoPreview.Source
 ---@field url string Private original URL, used again on expiry
@@ -30,7 +30,7 @@ M.defaults = {
   timeout = 15000,
   cache = { enabled = true, max_bytes = 33554432 },
   reconnect = { enabled = true, attempts = 3, delay = 1000 },
-  ytdlp = { enabled = true, executable = 'yt-dlp', quality = '720p', playlist = false, thumbnail = true },
+  ytdlp = { enabled = true, executable = 'yt-dlp', timeout = 60000, quality = '720p', playlist = false, thumbnail = true },
 }
 
 function M.quality(value)
@@ -53,6 +53,7 @@ function M.validate(opts, msg)
   local function range(key, n, lo, hi)
     assert(n % 1 == 0 and n >= lo and n <= hi, msg.invalid_value:format('network.' .. key))
   end
+  range('ytdlp.timeout', opts.ytdlp.timeout, 100, 600000)
   range('timeout', opts.timeout, 100, 600000)
   range('reconnect.attempts', opts.reconnect.attempts, 0, 10)
   range('reconnect.delay', opts.reconnect.delay, 0, 60000)
@@ -142,7 +143,8 @@ function M.resolve(s, done)
       s.probe = nil
       if not cat then
         return done(nil, error, error == msg.net_playlist or error == msg.net_live
-          or error == msg.net_formats or error == msg.net_missing)
+          or error == msg.net_formats or error == msg.net_missing or error == msg.net_size
+          or error == msg.net_auth or error == msg.net_tls)
       end
       local result = ytdlp.select(cat, net.quality)
       if cat.uncertain and #cat.variants == 1 and not cat.sound then

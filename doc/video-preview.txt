@@ -15,6 +15,7 @@ to see active mappings. Use :help video-preview@zh for Traditional Chinese.
   9. Lua API and player state          |video-preview-api|
  10. Troubleshooting                   |video-preview-health|
  11. Network media and quality         |video-preview-network|
+ 12. Playback speed                    |video-preview-speed|
 
 ==============================================================================
 1. First steps                                      *video-preview-quickstart*
@@ -80,6 +81,9 @@ Controls target the current player or the most recently used one. Where
 :VideoPreviewInfo [buf]                                    *:VideoPreviewInfo*
     Toggle the video info line independently in fullscreen.
 
+:VideoPreviewSpeed [rate]                                *:VideoPreviewSpeed*
+    Set a rate or omit it to prompt. See |video-preview-speed|.
+
 :VideoPreviewSeek [time]                                   *:VideoPreviewSeek*
     Enter seconds, MM:SS or HH:MM:SS. Fractions are allowed on seconds.
     Examples include 90, 1:30 and 0:01:30.5. Omit the time for a prompt.
@@ -102,6 +106,10 @@ Key           Action              Effect ~
   h           seek_backward       Back 5 seconds
   l           seek_forward        Forward 5 seconds
   t           seek_to             Enter a time
+  ,           speed_down          Decrease rate by 0.25
+  .           speed_up            Increase rate by 0.25
+  <BS>        speed_reset         Restore normal speed
+  s           speed               Enter playback speed
   r           restart             Play from the beginning
   <Esc>       escape              Leave fullscreen or hide the player
   q           stop                Stop this player
@@ -164,13 +172,14 @@ Combine overrides in one call. Existing players keep their own options. >lua
       },
       background = { video = 'audio', audio = 'continue' },
       ffmpeg = 'ffmpeg', ffprobe = 'ffprobe',
+      speed = { min = 0.25, max = 4, initial = 1, step = 0.25 },
       network = {
         enabled = true, timeout = 15000,
         cache = { enabled = true, max_bytes = 33554432 },
         reconnect = { enabled = true, attempts = 3, delay = 1000 },
         ytdlp = {
-          enabled = true, executable = 'yt-dlp', quality = '720p',
-          playlist = false, thumbnail = true,
+          enabled = true, executable = 'yt-dlp', timeout = 60000,
+          quality = '720p', playlist = false, thumbnail = true,
         },
       },
       fps = 15, width = 640, height = 360,
@@ -302,6 +311,7 @@ mode takes priority over fullscreen. Wait for the appropriate kind or
 audio.ready before sending media-specific controls.
 
   toggle(buf)                  Pause or resume
+  speed(value, buf)            Set a rate or prompt with nil
   restart(buf)                 Replay from the start
   seek(seconds, buf)           Seek by a signed number of seconds
   seek_to(time, buf)           Seek to a time or prompt with nil
@@ -378,12 +388,13 @@ Network settings ~
 See |video-preview-setup| for defaults. All keys below are under network.
 
   enabled              Set false for local files only
-  timeout              Per probe, extraction, read or stall, 100..600000 ms
+  timeout              Per probe, read or stall, 100..600000 ms
   cache.enabled        Enable mpv memory read-ahead
   cache.max_bytes      Forward packet buffer in mpv, 1..2147483647 bytes
   reconnect.enabled    Retry failed connections
   reconnect.attempts   0..10 retries, reset after about 3 s of playback
   reconnect.delay      Delay between retries, 0..60000 ms
+  ytdlp.timeout        Website lookup, 100..600000 ms, default 60000
   ytdlp.enabled        Set false to keep direct links only
   ytdlp.executable     Executable name or full path
   ytdlp.thumbnail      Show website art in audio mode with audio.cover
@@ -441,5 +452,40 @@ yt-dlp user configuration and browser cookies are disabled. External
 programs, self-extracting builds, terminals and the OS may write files.
 Only open trusted links. Redirects may contact other hosts or your LAN.
 Command history, process arguments and the clipboard may contain URLs.
+
+For slow site lookups increase network.ytdlp.timeout, e.g. to 90000 ms.
+network.timeout still controls individual reads, probes and stalls.
+Only playback fields are requested from yt-dlp. A longer timeout does
+not fix HTTP 403 or 429. Check access and network conditions.
+
+==============================================================================
+12. Playback speed                                      *video-preview-speed*
+                                                     *video-preview.speed()*
+
+Use lowercase s or |:VideoPreviewSpeed| to prompt. Enter 1.37 or 1.37x.
+Cancel or submit an empty prompt to keep the current rate. Uppercase S
+selects source quality. Examples >vim
+    :VideoPreviewSpeed 1.5
+    :VideoPreviewSpeed 0.75
+    :VideoPreviewSpeed 1
+<
+Comma slows down, period speeds up and Backspace restores 1x. Counts
+multiply the step. The default range is 0.25 to 4 in increments of 0.25.
+Typed values are independent of the step. Configure speed.min, max,
+initial and step in setup. The range must include 1 and stay within
+0.1 to 8, with min below max and initial in range. Step accepts 0.001 to
+8. Keys stop at the limits. Out-of-range input is rejected. >lua
+    local video = require('video-preview')
+    local ok, buf = video.open('~/Movies/demo.mov', { speed = 1.25 })
+    if ok then
+      video.speed(1.75, buf)
+      vim.print(video.status(buf).speed)
+    end
+<
+Each player has a separate clock. Changing speed while paused does not
+resume playback. Seek times use the original media timeline. Rates persist
+in the background, across quality changes and reconnects. Faster playback
+needs more bandwidth and decoding capacity. mpv pitch correction is on.
+See |video-preview-keymaps| for remapping.
 
  vim:tw=78:ts=8:noet:ft=help:norl:

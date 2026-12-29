@@ -171,6 +171,15 @@ function M.bind(s, video, target)
   add('seek_backward', msg.key_seek_backward:format(s.cfg.seek), function() video.seek(-s.cfg.seek, b) end)
   add('seek_forward', msg.key_seek_forward:format(s.cfg.seek), function() video.seek(s.cfg.seek, b) end)
   add('seek_to', msg.key_seek_to, function() video.seek_to(nil, b) end)
+  local rate = s.cfg.speed
+  local function adjust(direction)
+    local value = s.tempo.rate + direction * rate.step * vim.v.count1
+    video.speed(math.max(rate.min, math.min(rate.max, value)), b)
+  end
+  add('speed_down', msg.key_speed_down:format(rate.step), function() adjust(-1) end)
+  add('speed_up', msg.key_speed_up:format(rate.step), function() adjust(1) end)
+  add('speed_reset', msg.key_speed_reset, function() video.speed(1, b) end)
+  add('speed', msg.key_speed, function() video.speed(nil, b) end)
   add('restart', msg.key_restart, function() video.restart(b) end)
   add('escape', target and msg.key_exit or msg.key_hide, function()
     if s.full then video.exit_fullscreen(b) else video.hide(b) end

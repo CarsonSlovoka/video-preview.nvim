@@ -97,6 +97,13 @@ function M.select(cat, quality)
   }
 end
 
+-- Do the projection inside yt-dlp. A long recording can include tens of
+-- thousands of fragments, repeated for every rendition, plus storyboards.
+-- The two templates form one JSON object, including for single-URL sources.
+local fields = 'url,protocol,http_headers,vcodec,acodec,height,fps,has_drm'
+local projection = '{"item":%(.{_type,title,artist,uploader,album,duration,thumbnail,is_live,live_status,'
+    .. fields .. '})j,"formats":%(formats.:.{' .. fields .. '}|[])j}'
+
 ---@param opts VideoPreview.Network
 ---@param url string
 ---@return string[]
@@ -106,7 +113,7 @@ function M.args(opts, url)
     '--no-cookies', '--no-cookies-from-browser', '--no-remote-components',
     '--no-js-runtimes', '--js-runtimes', 'node',
     '--no-playlist', '--flat-playlist', '--playlist-items', '1',
-    '--simulate', '--skip-download', '--dump-single-json', '--no-progress',
+    '--simulate', '--skip-download', '--print', projection, '--no-progress',
     '--retries', '0', '--extractor-retries', '0',
     '--socket-timeout', tostring(math.ceil(opts.timeout / 1000)), '--', url,
   }
@@ -126,29 +133,50 @@ function M.resolve(url, network, msg, done)
   env.PYTHONDONTWRITEBYTECODE, env.NODE_DISABLE_COMPILE_CACHE = '1', '1'
   env.NODE_COMPILE_CACHE, env.DENO_DIR = nil, nil
   local parts, bytes, failed, job = {}, 0, false, nil
+  local diagnostic = ''
   local ok
-  ok, job = pcall(vim.system, M.args(network, url), {
-    timeout = network.timeout,
+  local command = M.args(network, url)
+  -- Respect an explicit system trust bundle without disabling TLS checks.
+  if env.SSL_CERT_FILE and env.SSL_CERT_FILE ~= '' then
+    table.insert(command, 2, 'no-certifi')
+    table.insert(command, 2, '--compat-options')
+  end
+  ok, job = pcall(vim.system, command, {
+    timeout = network.ytdlp.timeout,
     env = env,
     clear_env = true,
-    stderr = false,
+    -- Classify common failures in RAM. stderr can contain signed addresses.
+    stderr = function(_, data)
+      if data then diagnostic = (diagnostic .. data):sub(-4096) end
+    end,
     stdout = function(err, data)
       if err then failed = true end
       if not data or failed then return end
       bytes = bytes + #data
       if bytes > 16 * 1024 * 1024 then
-        failed = true
+        failed = msg.net_size
         if job then job:close() end
         return
       end
       parts[#parts + 1] = data
     end,
   }, vim.schedule_wrap(function(result)
-    if failed or result.code ~= 0 then
-      return done(nil, result.code == 124 and msg.net_timeout or msg.net_resolve)
+    if failed == msg.net_size then return done(nil, failed) end
+    if failed or result.code ~= 0 or bytes == 0 then
+      local err = diagnostic:lower()
+      if result.code == 124 or err:find('timed out') then return done(nil, msg.net_extract_timeout) end
+      if err:find('certificate verify failed') then return done(nil, msg.net_tls) end
+      if err:find('sign in') or err:find('login required') or err:find('private video') then
+        return done(nil, msg.net_auth)
+      end
+      if err:find('http error 403') or err:find('http error 429') then return done(nil, msg.net_refused) end
+      return done(nil, msg.net_resolve)
     end
     local valid, cat, reason = pcall(function()
-      return M.parse(vim.json.decode(table.concat(parts), { luanil = { object = true, array = true } }), msg)
+      local output = vim.json.decode(table.concat(parts), { luanil = { object = true, array = true } })
+      local item = output.item
+      item.formats = output.formats
+      return M.parse(item, msg)
     end)
     parts = {}
     if not valid then return done(nil, msg.net_resolve) end
