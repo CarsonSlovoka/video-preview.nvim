@@ -1,5 +1,6 @@
 -- Only request the metadata needed by the player. Never ask for packet data,
 -- attachment payloads, or arbitrary (potentially very large) tags.
+local i18n = require('video-preview.i18n')
 local PNG = require('video-preview.png')
 local M = {}
 
@@ -25,7 +26,8 @@ local function duration(value)
   if n and n > 0 and n < math.huge then return n end
 end
 
-function M.describe(info)
+function M.describe(info, language)
+  local msg = i18n.get(language)
   local format = info.format or {}
   local media = { tags = M.tags(format.tags), duration = duration(format.duration) }
   for _, stream in ipairs(info.streams or {}) do
@@ -38,11 +40,11 @@ function M.describe(info)
       local rate = tonumber(stream.sample_rate)
       if rate then details[#details + 1] = ('%g kHz'):format(rate / 1000) end
       if stream.channels == 1 then
-        details[#details + 1] = '單聲道'
+        details[#details + 1] = msg.mono
       elseif stream.channels == 2 then
-        details[#details + 1] = '立體聲'
+        details[#details + 1] = msg.stereo
       elseif stream.channels then
-        details[#details + 1] = stream.channels .. ' 聲道'
+        details[#details + 1] = msg.channels:format(stream.channels)
       end
       media.details = table.concat(details, '  ·  ')
       media.tags = vim.tbl_extend('keep', media.tags, M.tags(stream.tags))
@@ -79,7 +81,7 @@ function M.probe(path, cfg, callback)
     '-of', 'json', path,
   }, function(bytes)
     local ok, info = pcall(vim.json.decode, bytes or '')
-    if ok and type(info) == 'table' then callback(M.describe(info)) else callback(nil) end
+    if ok and type(info) == 'table' then callback(M.describe(info, cfg.language)) else callback(nil) end
   end)
 end
 
@@ -93,7 +95,7 @@ function M.cover(path, cfg, index, callback)
     'scale=512:512:force_original_aspect_ratio=decrease,setsar=1',
     '-pix_fmt', 'rgb24', '-c:v', 'png', '-threads', '1', '-f', 'image2pipe', 'pipe:1',
   }, function(bytes)
-    local parser = PNG.new(2 * 1024 * 1024)
+    local parser = PNG.new(2 * 1024 * 1024, i18n.get(cfg.language))
     local ok, frame = pcall(parser.take, parser, bytes)
     callback(ok and frame or nil)
   end)

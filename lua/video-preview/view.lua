@@ -6,14 +6,15 @@ local screen = require('video-preview.screen')
 local M = {}
 
 local function geometry(s)
+  local msg = s.msg
   local music = s.kind == 'audio'
   local clean = not music and s.base_mode == 'clean'
   local w = math.max(1, math.min(vim.o.columns - 4, math.floor(vim.o.columns * 0.84)))
   local h = math.max(1, math.min(vim.o.lines - vim.o.cmdheight - 4, math.floor(vim.o.lines * 0.8)))
   if music then w, h = math.min(w, 72), math.min(h, s.art and 25 or 10) end
   local hints = clean and '' or keymaps.hints(s.maps, {
-    { 'toggle', '暫停/繼續' }, { 'seek_to', '跳轉' }, { 'help', '快捷鍵' },
-    { 'escape', '隱藏' }, { 'stop', '關閉' },
+    { 'toggle', msg.hint_toggle }, { 'seek_to', msg.hint_seek }, { 'help', msg.shortcuts },
+    { 'escape', msg.hint_hide }, { 'stop', msg.hint_close },
   })
   return {
     relative = 'editor',
@@ -138,7 +139,8 @@ function M.status(s)
   if s.hidden or s.closed then return end
   if s.kind == 'audio' then return player.render(s, s.width, s.height, s.art_rows) end
   if not screen.info(s) then return write_info(s, '') end
-  local state = s.kind == 'loading' and '讀取中' or s.ended and '結束' or s.paused and '暫停' or '播放'
+  local msg = s.msg
+  local state = s.kind == 'loading' and msg.loading or s.ended and msg.ended or s.paused and msg.pause or msg.play
   local text = ('%s  %s / %s'):format(state, player.clock(s.pos), player.clock(s.duration))
   if s.kind == 'video' then
     text = text .. ('  %d%%  %d×%d  α%d%%'):format(s.zoom, s.cfg.width, s.cfg.height, s.alpha)
@@ -147,12 +149,12 @@ function M.status(s)
     end
   end
   if s.audio then
-    local sound = s.muted and '靜音' or ('音量 %d%%'):format(s.volume)
+    local sound = s.muted and msg.muted or msg.volume:format(s.volume)
     text = text .. ('  %s  %+d ms'):format(sound, s.delay)
   elseif s.audio_error then
-    text = text .. '  無聲 · ' .. s.audio_error
+    text = text .. '  ' .. msg.silent_error:format(s.audio_error)
   end
-  if s.maps.help then text = text .. '  ' .. s.maps.help.keys[1].label .. ' 快捷鍵' end
+  if s.maps.help then text = text .. '  ' .. s.maps.help.keys[1].label .. ' ' .. msg.shortcuts end
   text = player.fit(text .. '  ' .. s.name, math.max(1, s.width - 1))
   write_info(s, text)
 end

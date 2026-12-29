@@ -1,5 +1,6 @@
 -- Resolve options without installing any maps. The resulting bindings belong
 -- to one player and are shared by its normal, clean and fullscreen views.
+local i18n = require('video-preview.i18n')
 local M = {}
 
 local defaults = {
@@ -39,10 +40,10 @@ local actions = vim.tbl_keys(defaults)
 table.sort(actions)
 local labels = { ['<Space>'] = 'Space', ['<Esc>'] = 'Esc', ['<Bslash>'] = '\\', ['<lt>'] = '<' }
 
-local function binding(name, lhs)
+local function binding(name, lhs, msg)
   local path = 'video-preview.keymaps.' .. name
   assert(type(lhs) == 'string' and lhs ~= '' and not lhs:find('[%z\r\n]'),
-    path .. ' 須為非空按鍵字串，特殊鍵請使用 <CR> 等寫法')
+    msg.invalid_lhs:format(path))
   -- Freeze only leader tokens. Keep e.g. <C-I> intact for terminals that
   -- distinguish it from Tab. Use normalized keycodes for collision checks.
   lhs = lhs:gsub('<%a+>', function(token)
@@ -52,7 +53,7 @@ local function binding(name, lhs)
     end
   end)
   local code = vim.keycode(lhs)
-  assert(#code > 0 and #code <= 50, path .. ' 超出 Neovim 的按鍵長度限制')
+  assert(#code > 0 and #code <= 50, msg.long_lhs:format(path))
   local display = vim.fn.keytrans(code)
   -- Preserve the spelling of explicit keys such as <C-i> in the guide.
   local label = not lhs:find('[%s%c]') and lhs or display
@@ -60,12 +61,13 @@ local function binding(name, lhs)
 end
 
 function M.resolve(cfg)
-  vim.validate('default_keymaps', cfg.default_keymaps, 'boolean')
+  local msg = i18n.get(cfg.language)
+  i18n.check_type(msg, 'default_keymaps', cfg.default_keymaps, 'boolean')
   local opts = cfg.keymaps
   if opts == false then return {} end
-  vim.validate('keymaps', opts, 'table')
+  i18n.check_type(msg, 'keymaps', opts, 'table')
   for name in pairs(opts) do
-    assert(defaults[name], 'video-preview 未知快捷鍵 keymaps.' .. tostring(name))
+    assert(defaults[name], msg.unknown_keymap:format(tostring(name)))
   end
 
   local result, used = {}, {}
@@ -76,18 +78,18 @@ function M.resolve(cfg)
     if value ~= false and value ~= nil then
       if type(value) == 'string' then value = { value } end
       assert(type(value) == 'table' and vim.islist(value) and #value > 0,
-        'video-preview.keymaps.' .. name .. ' 須為按鍵字串、非空按鍵清單或 false')
+        msg.invalid_keys:format(name))
       local keys, names = {}, {}
       for i, lhs in ipairs(value) do
-        local key = binding(name, lhs)
+        local key = binding(name, lhs, msg)
         local other = used[key.code]
         if other then
-          error(('video-preview 快捷鍵 %s 重複指定給 %s 和 %s'):format(key.label, other.name, name))
+          error(msg.duplicate_keys:format(key.label, other.name, name))
         end
         used[key.code] = { name = name, key = key }
         keys[i], names[i] = key, key.label
       end
-      result[name] = { keys = keys, label = table.concat(names, '、') }
+      result[name] = { keys = keys, label = table.concat(names, msg.separator) }
     end
   end
 

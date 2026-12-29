@@ -1,3 +1,4 @@
+local i18n = require('video-preview.i18n')
 local uv = vim.uv
 local PNG = require('video-preview.png')
 local M = {}
@@ -44,7 +45,8 @@ end
 function M.start(path, cfg, position, single, on_frame, on_end, clock)
   local out, err = assert(uv.new_pipe(false)), assert(uv.new_pipe(false))
   local timer = assert(uv.new_timer())
-  local parser = PNG.new(math.ceil(4.1 * cfg.width * cfg.height) + 65536)
+  local msg = i18n.get(cfg.language)
+  local parser = PNG.new(math.ceil(4.1 * cfg.width * cfg.height) + 65536, msg)
   local proc, status, eof, stopped
   local errors, count, deadline = '', 0, nil
   local interval = 1e9 / cfg.fps
@@ -70,9 +72,9 @@ function M.start(path, cfg, position, single, on_frame, on_end, clock)
   local function complete()
     if not status or not eof or not err:is_closing() then return end
     if status ~= 0 then
-      finish(errors ~= '' and errors or 'FFmpeg 解碼失敗')
+      finish(errors ~= '' and errors or msg.decode_failed)
     elseif parser:pending() then
-      finish('FFmpeg 傳回不完整的 PNG')
+      finish(msg.incomplete_png)
     elseif clock and count > 0 then
       -- The last PNG marks the start of the last frame, not its end.
       local t = clock()
@@ -143,7 +145,7 @@ function M.start(path, cfg, position, single, on_frame, on_end, clock)
     if not stopped then complete() end
   end)
   if not proc then
-    finish('無法啟動 FFmpeg ' .. tostring(spawn_error))
+    finish(msg.ffmpeg_start:format(tostring(spawn_error)))
     return cancel
   end
 

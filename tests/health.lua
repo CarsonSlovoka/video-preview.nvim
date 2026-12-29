@@ -81,5 +81,18 @@ video.setup({
 has = check()
 has('ERROR 找不到 mpv')
 api.nvim_list_uis = uis
+video.setup({
+  language = 'en',
+  ffmpeg = paths.ffmpeg,
+  ffprobe = false,
+  audio = { enabled = true, fallback = false, mpv = '/missing/mpv' }
+})
+has = check()
+has('Video and media information')
+has('ffmpeg 7.1 (' .. paths.ffmpeg .. ')')
+has('Missing vim.ui.img.set')
+has('ERROR Cannot find mpv')
+has('找不到', false)
+has('Audio')
 assert(#video.list() == 0)
 print('PASS :checkhealth video-preview, custom paths, missing tools, mpv versions and terminal probes')

@@ -1,5 +1,6 @@
 -- Parse PNG chunk boundaries across arbitrarily fragmented image2pipe reads.
 -- Keep the original buffers and concatenate once per frame, even for 8K.
+local i18n = require('video-preview.i18n')
 local P = {}
 P.__index = P
 local signature = '\137PNG\r\n\26\n'
@@ -9,8 +10,8 @@ local function u32(s, i)
   return ((a * 256 + b) * 256 + c) * 256 + d
 end
 
-function P.new(limit)
-  return setmetatable({ parts = {}, size = 0, header = '', skip = 0, limit = limit }, P)
+function P.new(limit, msg)
+  return setmetatable({ parts = {}, size = 0, header = '', skip = 0, limit = limit, msg = msg or i18n.get() }, P)
 end
 
 function P:pending()
@@ -33,7 +34,7 @@ function P:take(data)
         self.parts[#self.parts + 1] = data:sub(1, i - 1)
         local png = table.concat(self.parts)
         local w, h = u32(png, 17), u32(png, 21)
-        assert(w > 0 and h > 0, 'PNG 尺寸錯誤')
+        assert(w > 0 and h > 0, self.msg.png_size)
         self.parts, self.size, self.ending = {}, 0, nil
         if i <= #data then self.rest = data:sub(i) end
         return { png = png, width = w, height = h }
@@ -46,14 +47,14 @@ function P:take(data)
       if #self.header == 8 then
         local offset = self.size + i - 1
         if offset == 8 then
-          assert(self.header == signature, 'PNG 檔頭錯誤')
+          assert(self.header == signature, self.msg.png_signature)
         else
           local length, kind = u32(self.header, 1), self.header:sub(5)
           self.skip = length + 4
-          assert(offset + self.skip <= self.limit, 'PNG 影格超過大小限制')
-          if offset == 16 then assert(kind == 'IHDR' and length == 13, '缺少 PNG IHDR') end
+          assert(offset + self.skip <= self.limit, self.msg.png_limit)
+          if offset == 16 then assert(kind == 'IHDR' and length == 13, self.msg.png_ihdr) end
           if kind == 'IEND' then
-            assert(length == 0, 'PNG IEND 長度錯誤')
+            assert(length == 0, self.msg.png_iend)
             self.ending = true
           end
         end

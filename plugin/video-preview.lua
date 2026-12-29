@@ -1,8 +1,29 @@
 if vim.g.loaded_video_preview then return end
 vim.g.loaded_video_preview = true
 
+local i18n = require('video-preview.i18n')
+local commands = {}
+
+local function define(name, callback, opts)
+  local key = opts.desc
+  commands[name] = { callback = callback, opts = opts, key = key }
+  opts.desc = i18n.get()[key]
+  vim.api.nvim_create_user_command(name, callback, opts)
+end
+
+-- Keep commands lazy. Never recreate a command removed or replaced by the user.
+i18n.on_change = function(msg)
+  local existing = vim.api.nvim_get_commands({})
+  for name, cmd in pairs(commands) do
+    if existing[name] and existing[name].callback == cmd.callback then
+      cmd.opts.desc = msg[cmd.key]
+      vim.api.nvim_create_user_command(name, cmd.callback, cmd.opts)
+    end
+  end
+end
+
 local function command(name, audio, solo, desc)
-  vim.api.nvim_create_user_command(name, function(args)
+  define(name, function(args)
     local mods = args.smods
     local display
     if mods.tab >= 0 then
@@ -18,10 +39,10 @@ local function command(name, audio, solo, desc)
   end, { nargs = '?', complete = 'file', desc = desc })
 end
 
-command('VideoPreview', nil, false, '依設定預覽本機影音')
-command('VideoPreviewAudio', true, false, '使用 mpv 播放聲音並預覽影片')
-command('VideoPreviewSilent', false, false, '只預覽影像，不啟動 mpv')
-command('AudioPreview', true, true, '播放音訊檔或只聽影片音軌')
+command('VideoPreview', nil, false, 'cmd_open')
+command('VideoPreviewAudio', true, false, 'cmd_audio')
+command('VideoPreviewSilent', false, false, 'cmd_silent')
+command('AudioPreview', true, true, 'cmd_solo')
 
 local function complete(prefix)
   local matches = {}
@@ -33,32 +54,32 @@ local function complete(prefix)
 end
 
 local function control(name, action, desc)
-  vim.api.nvim_create_user_command('VideoPreview' .. name, function(args)
+  define('VideoPreview' .. name, function(args)
     local video = require('video-preview')
     local buf = tonumber(args.args)
     if args.args ~= '' and (not buf or not video.status(buf)) then
-      vim.notify('找不到指定的播放器 ' .. args.args, vim.log.levels.WARN)
+      vim.notify(i18n.get().missing_id:format(args.args), vim.log.levels.WARN)
       return
     end
     video[action](buf)
   end, { desc = desc, nargs = '?', complete = complete })
 end
 
-control('Hide', 'hide', '隱藏播放器並保留播放狀態')
-control('Show', 'show', '回到播放器')
-control('Toggle', 'toggle', '暫停或繼續播放')
-control('Stop', 'stop', '關閉指定播放器')
-vim.api.nvim_create_user_command('VideoPreviewStopAll', function()
+control('Hide', 'hide', 'cmd_hide')
+control('Show', 'show', 'cmd_show')
+control('Toggle', 'toggle', 'key_toggle')
+control('Stop', 'stop', 'cmd_stop')
+define('VideoPreviewStopAll', function()
   require('video-preview').stop_all()
-end, { desc = '停止全部播放器' })
+end, { desc = 'cmd_all' })
 
-vim.api.nvim_create_user_command('VideoPreviewSeek', function(args)
+define('VideoPreviewSeek', function(args)
   require('video-preview').seek_to(args.args ~= '' and args.args or nil)
-end, { nargs = '?', desc = '跳到指定時間，接受秒數、分:秒或時:分:秒' })
+end, { nargs = '?', desc = 'cmd_seek' })
 
-vim.api.nvim_create_user_command('VideoPreviewViewBox', function(args)
+define('VideoPreviewViewBox', function(args)
   require('video-preview').viewbox(args.args ~= '' and args.args or nil)
-end, { nargs = '*', desc = '指定影片可視區 X Y [縮放百分比]' })
+end, { nargs = '*', desc = 'cmd_viewbox' })
 
 -- Set only the local value for this buffer in this window, not the default
 -- inherited by other buffers opened in the same editing window.
@@ -69,13 +90,13 @@ vim.api.nvim_create_autocmd({ 'FileType', 'BufWinEnter', 'WinEnter' }, {
   end,
 })
 
-control('Fullscreen', 'toggle_fullscreen', '切換全螢幕')
-control('Info', 'toggle_info', '顯示或隱藏播放資訊')
-vim.api.nvim_create_user_command('VideoPreviewMode', function(args)
+control('Fullscreen', 'toggle_fullscreen', 'cmd_fullscreen')
+control('Info', 'toggle_info', 'key_toggle_info')
+define('VideoPreviewMode', function(args)
   require('video-preview').set_mode(args.args)
 end, {
   nargs = 1,
-  desc = '切換影片顯示模式',
+  desc = 'cmd_mode',
   complete = function(prefix)
     return vim.tbl_filter(function(name) return vim.startswith(name, prefix) end,
       { 'normal', 'clean', 'fullscreen' })

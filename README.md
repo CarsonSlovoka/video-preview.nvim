@@ -84,6 +84,59 @@ unzip video-preview.nvim.zip -d "$dest"
 :lua print(vim.fn.stdpath('data') .. '/site/pack/local/start')
 ```
 
+## 介面語言
+
+預設維持繁體中文。若要改用英文，把 `language` 併入原本的 `setup()` 即可
+
+```lua
+require('video-preview').setup({
+  language = 'en',
+  audio = { enabled = true },
+})
+```
+
+| `language` | 顯示方式 |
+| --- | --- |
+| `'zh_TW'` | 繁體中文，預設值。也接受 `'zh-TW'` 和 `'zh-Hant'` |
+| `'en'` | 英文。也接受 `'en_US'` 和 `'en-GB'` 等地區寫法 |
+| `'auto'` | 讀取 Neovim 的 `v:lang`。遇到 C、POSIX 或空值時依序查看 `LC_ALL`、`LC_MESSAGES`、`LANG`，採用第一個非空值。繁中地區（TW、HK、MO）或 Hant 語系使用繁中，其餘使用英文 |
+
+`setup()` 成功後，指令說明與下一次 `:checkhealth video-preview` 使用新設定。已開啟的播放器會保留自己的語言，包含 `?`、資訊列、全螢幕提示、輸入框與非同步錯誤。手動指定不支援的語言會回報錯誤並保留原設定。每次 `setup()` 會從預設值重新建立整份設定
+
+若只想讓某一部影片使用英文，可以直接在 `open()` 指定
+
+```lua
+local video = require('video-preview')
+local ok, buf = video.open('~/Movies/demo.mov', { language = 'en' })
+if ok then vim.print(video.status(buf).language) end  -- en
+```
+
+語言只影響插件自己的文字。指令、快捷鍵動作名稱、設定欄位與 `status().kind` 等代號維持原樣。檔名、媒體標籤、Neovim 和外部工具的原始診斷訊息保留原文
+
+## Neovim 說明文件
+
+ZIP 已附 `doc/tags` 和 `doc/tags-zh`，解壓安裝後重新啟動 Neovim 即可查閱
+
+```vim
+:help video-preview
+:help video-preview@zh
+:help video-preview@en
+:help video-preview-language@zh
+:help video-preview-keymaps@zh
+:help :VideoPreviewViewBox@zh
+:help video-preview-api@zh
+```
+
+不加語言後綴時，Neovim 依 `'helplang'` 選擇說明文件。插件不會修改此全域選項。若想讓所有支援中文的說明文件優先顯示中文，可自行設定 `vim.opt.helplang = { 'zh', 'en' }`。在文件中把游標移到連結上按 `Ctrl-]` 跳轉，按 `Ctrl-t` 返回
+
+若自行修改 `doc/`，可在專案根目錄執行 `:helptags doc` 重新產生兩份索引。從其他工作目錄操作時可改用完整路徑。若遇到 E149，先執行 `:echo globpath(&runtimepath, 'doc/video-preview.txt')` 確認安裝位置
+
+### 維護翻譯
+
+1. 介面字串集中於 `lua/video-preview/locales/en.lua` 和 `zh_TW.lua`。在兩份檔案使用相同的識別名稱，保留 `%s`、`%d`、`%g`、`%%` 等格式符號的順序。未翻譯的欄位會先使用英文
+2. 新增語言時，複製英文語系檔，在 `lua/video-preview/i18n.lua` 的 `catalogs` 和 `match()` 加入語系與別名，並更新驗證訊息和測試。播放邏輯只使用穩定的代號，例如 `video`、`volume`、`sync`
+3. 英文說明使用 `doc/video-preview.txt`，繁中使用 `doc/video-preview.zhx`。保留相同的 help 標籤，再執行 `:helptags doc` 和下方的語系與文件測試
+
 ## 環境檢查
 
 安裝後可直接執行，不需要先呼叫 `setup()`
@@ -549,6 +602,7 @@ require('video-preview').setup({
 
 ```lua
 require('video-preview').setup({
+  language = 'zh_TW',
   display = 'buffer',
   default_keymaps = true,
   keymaps = {},  -- 使用上方的 30 個預設動作，這裡只填需要覆蓋的項目
@@ -828,7 +882,7 @@ end
 
 控制函式的最後一個參數可指定 buffer 編號，省略時使用目前或最近使用的播放器。指定 `0` 時只選目前的 buffer。查無指定播放器時 `status(bufnr)` 回傳 nil
 
-狀態包含 `path`、`buf`、`display`、`lifecycle`、`kind`、`paused`、`ended` 及 `audio`。`wins` 列出目前分頁顯示該 buffer 的視窗，`win` 是其中一個視窗，隱藏時為 nil。`decoding` 表示影片影像解碼工作是否仍在執行。切換視窗後，顯示狀態會在下一輪事件迴圈更新
+狀態包含 `path`、`buf`、`language`（實際使用的 `zh_TW` 或 `en`）、`display`、`lifecycle`、`kind`、`paused`、`ended` 及 `audio`。`wins` 列出目前分頁顯示該 buffer 的視窗，`win` 是其中一個視窗，隱藏時為 nil。`decoding` 表示影片影像解碼工作是否仍在執行。切換視窗後，顯示狀態會在下一輪事件迴圈更新
 
 title、artist、album 分別是標題、演出者與專輯，cover 表示封面目前是否顯示
 
@@ -920,9 +974,12 @@ vim.ui.img 仍是實驗性 API，升級 Neovim 後可用 `:help vim.ui.img` 查�
 在插件根目錄執行。環境檢查測試會模擬外部工具和終端機回應，不需要影音檔案
 
 ```sh
+nvim --clean -i NONE -l tests/i18n.lua
 nvim --clean -i NONE -l tests/health.lua
 nvim --clean -i NONE -l tests/keymaps.lua
 ```
+
+`tests/i18n.lua` 檢查語系欄位、格式符號、語言偵測、設定失敗還原和指令說明。帶入影片與音訊檔時也會檢查不同播放器的語言、提示、全螢幕及快捷鍵分組
 
 以下指令測試 PNG 解析、影像處理、無聲影片、有聲影片與純音訊播放器
 
@@ -944,6 +1001,7 @@ nvim --clean -i NONE -l tests/controls.lua "$HOME/Movies/demo.mov" "$HOME/Music/
 nvim --clean -i NONE -l tests/modes.lua "$HOME/Movies/demo.mov" "$HOME/Music/audio-only.mp4"
 nvim --clean -i NONE -l tests/viewbox.lua "$HOME/Movies/demo.mov"
 nvim --clean -i NONE -l tests/leader.lua "$HOME/Movies/demo.mov"
+nvim --clean -i NONE -l tests/i18n.lua "$HOME/Movies/demo.mov" "$HOME/Music/audio-only.mp4"
 nvim --clean -i NONE -l tests/keymaps.lua "$HOME/Movies/demo.mov" "$HOME/Music/audio-only.mp4"
 ```
 

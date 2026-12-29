@@ -91,7 +91,8 @@ local function help(s, actions)
   if s.help and api.nvim_win_is_valid(s.help) then return M.close_help(s) end
   screen.dismiss(s)
   local lines, longest = {}, 0
-  local close_keys, scroll = {}, 'j/k 捲動  '
+  local msg = s.msg
+  local close_keys, scroll = {}, msg.scroll .. '  '
   for _, name in ipairs(dismiss_actions) do
     local action = s.maps[name]
     if action then
@@ -101,16 +102,16 @@ local function help(s, actions)
       end
     end
   end
-  local footer = ' ' .. scroll .. table.concat(close_keys, ' / ') .. ' 關閉 '
+  local footer = ' ' .. scroll .. table.concat(close_keys, ' / ') .. ' ' .. msg.hint_close .. ' '
   local section
   for _, action in ipairs(actions) do
     local key, desc, kind = action[1], action[2], action[3]
-    if not kind or (kind == '影片' and s.kind == 'video')
-        or (kind == '音量' and s.audio) or (kind == '影音同步' and s.audio and s.kind == 'video') then
-      local group = kind or '播放'
+    if not kind or (kind == 'video' and s.kind == 'video')
+        or (kind == 'volume' and s.audio) or (kind == 'sync' and s.audio and s.kind == 'video') then
+      local group = kind or 'playback'
       if section ~= group then
         section = group
-        lines[#lines + 1] = '  ' .. group
+        lines[#lines + 1] = '  ' .. msg['group_' .. group]
       end
       local pad = (' '):rep(math.max(1, 8 - vim.fn.strdisplaywidth(key)))
       local line = '    ' .. key .. pad .. desc
@@ -134,7 +135,7 @@ local function help(s, actions)
     height = height,
     row = math.max(0, math.floor((vim.o.lines - vim.o.cmdheight - height - 2) / 2)),
     col = math.max(0, math.floor((vim.o.columns - width - 2) / 2)),
-    title = ' 快捷鍵 ',
+    title = ' ' .. msg.shortcuts .. ' ',
     title_pos = 'center',
     footer = footer,
     footer_pos = 'center',
@@ -147,13 +148,13 @@ local function help(s, actions)
     if s.help == win then M.close_help(s) end
   end
   for _, name in ipairs(dismiss_actions) do
-    keymaps.bind(s.maps, b, name, dismiss, '關閉快捷鍵說明')
+    keymaps.bind(s.maps, b, name, dismiss, msg.dismiss)
   end
   api.nvim_create_autocmd('WinLeave', { buffer = b, once = true, callback = vim.schedule_wrap(dismiss) })
 end
 
 function M.bind(s, video, target)
-  local b = s.buf
+  local b, msg = s.buf, s.msg
   local actions = {}
   local function add(name, desc, fn, kind)
     local action = s.maps[name]
@@ -161,48 +162,48 @@ function M.bind(s, video, target)
     actions[#actions + 1] = { action.label, desc, kind }
     keymaps.bind(s.maps, target or b, name, fn, desc)
   end
-  add('help', '顯示快捷鍵', function() help(s, actions) end)
-  add('toggle', '暫停或繼續播放', function() video.toggle(b) end)
-  add('seek_backward', ('倒退 %g 秒'):format(s.cfg.seek), function() video.seek(-s.cfg.seek, b) end)
-  add('seek_forward', ('快進 %g 秒'):format(s.cfg.seek), function() video.seek(s.cfg.seek, b) end)
-  add('seek_to', '跳到指定時間（秒、分:秒、時:分:秒）', function() video.seek_to(nil, b) end)
-  add('restart', '從頭播放', function() video.restart(b) end)
-  add('escape', target and '退出全螢幕' or '隱藏播放器', function()
+  add('help', msg.key_help, function() help(s, actions) end)
+  add('toggle', msg.key_toggle, function() video.toggle(b) end)
+  add('seek_backward', msg.key_seek_backward:format(s.cfg.seek), function() video.seek(-s.cfg.seek, b) end)
+  add('seek_forward', msg.key_seek_forward:format(s.cfg.seek), function() video.seek(s.cfg.seek, b) end)
+  add('seek_to', msg.key_seek_to, function() video.seek_to(nil, b) end)
+  add('restart', msg.key_restart, function() video.restart(b) end)
+  add('escape', target and msg.key_exit or msg.key_hide, function()
     if s.full then video.exit_fullscreen(b) else video.hide(b) end
   end)
-  add('stop', '停止並關閉播放器', function() video.stop(b) end)
+  add('stop', msg.key_stop, function() video.stop(b) end)
   local step, alpha = s.cfg.zoom.step, s.cfg.alpha_step
-  add('fullscreen', '進入或退出全螢幕', function() video.toggle_fullscreen(b) end, '影片')
-  add('toggle_info', '顯示或隱藏播放資訊', function() video.toggle_info(b) end, '影片')
-  add('zoom_out', ('縮小畫面 %d 個百分點'):format(step), function() video.zoom(-step, b) end, '影片')
-  add('zoom_in', ('放大畫面 %d 個百分點'):format(step), function() video.zoom(step, b) end, '影片')
-  add('zoom_reset', '還原為 100% 並置中', function() video.zoom(nil, b) end, '影片')
-  local function direction(name, label, dx, dy)
-    add(name, ('放大後向%s移動可視區 %g%%'):format(label, s.cfg.viewbox.step), function()
+  add('fullscreen', msg.key_fullscreen, function() video.toggle_fullscreen(b) end, 'video')
+  add('toggle_info', msg.key_toggle_info, function() video.toggle_info(b) end, 'video')
+  add('zoom_out', msg.key_zoom_out:format(step), function() video.zoom(-step, b) end, 'video')
+  add('zoom_in', msg.key_zoom_in:format(step), function() video.zoom(step, b) end, 'video')
+  add('zoom_reset', msg.key_zoom_reset, function() video.zoom(nil, b) end, 'video')
+  local function direction(name, dx, dy)
+    add(name, msg['key_' .. name]:format(s.cfg.viewbox.step), function()
       local distance = s.cfg.viewbox.step * vim.v.count1
       video.pan(dx * distance, dy * distance, b)
-    end, '影片')
+    end, 'video')
   end
-  direction('pan_left', '左', -1, 0)
-  direction('pan_right', '右', 1, 0)
-  direction('pan_up', '上', 0, -1)
-  direction('pan_down', '下', 0, 1)
-  add('pan_reset', '可視區置中，保留縮放', function() video.viewbox({ x = 50, y = 50 }, b) end, '影片')
-  add('quality_down', '降低解碼解析度', function() video.quality(-1, b) end, '影片')
-  add('quality_up', '提高解碼解析度', function() video.quality(1, b) end, '影片')
-  add('quality_reset', '還原初始解析度', function() video.quality(nil, b) end, '影片')
-  add('alpha_down', ('降低不透明度 %d 個百分點'):format(alpha), function() video.alpha(-alpha, b) end, '影片')
-  add('alpha_up', ('提高不透明度 %d 個百分點'):format(alpha), function() video.alpha(alpha, b) end, '影片')
-  add('alpha_reset', '還原初始不透明度', function() video.alpha(nil, b) end, '影片')
-  add('mute', '切換靜音', function() video.mute(b) end, '音量')
+  direction('pan_left', -1, 0)
+  direction('pan_right', 1, 0)
+  direction('pan_up', 0, -1)
+  direction('pan_down', 0, 1)
+  add('pan_reset', msg.key_pan_reset, function() video.viewbox({ x = 50, y = 50 }, b) end, 'video')
+  add('quality_down', msg.key_quality_down, function() video.quality(-1, b) end, 'video')
+  add('quality_up', msg.key_quality_up, function() video.quality(1, b) end, 'video')
+  add('quality_reset', msg.key_quality_reset, function() video.quality(nil, b) end, 'video')
+  add('alpha_down', msg.key_alpha_down:format(alpha), function() video.alpha(-alpha, b) end, 'video')
+  add('alpha_up', msg.key_alpha_up:format(alpha), function() video.alpha(alpha, b) end, 'video')
+  add('alpha_reset', msg.key_alpha_reset, function() video.alpha(nil, b) end, 'video')
+  add('mute', msg.key_mute, function() video.mute(b) end, 'volume')
   local a = s.cfg.audio
-  add('volume_up', ('音量增加 %d 個百分點（最高 %d%%）'):format(a.volume_step, a.volume_max),
-    function() video.volume(a.volume_step, b) end, '音量')
-  add('volume_down', ('音量減少 %d 個百分點（最低 %d%%）'):format(a.volume_step, a.volume_min),
-    function() video.volume(-a.volume_step, b) end, '音量')
-  add('offset_backward', '聲音提前 50 毫秒', function() video.offset(-50, b) end, '影音同步')
-  add('offset_forward', '聲音延後 50 毫秒', function() video.offset(50, b) end, '影音同步')
-  add('offset_reset', '重設影音偏移', function() video.offset(nil, b) end, '影音同步')
+  add('volume_up', msg.key_volume_up:format(a.volume_step, a.volume_max),
+    function() video.volume(a.volume_step, b) end, 'volume')
+  add('volume_down', msg.key_volume_down:format(a.volume_step, a.volume_min),
+    function() video.volume(-a.volume_step, b) end, 'volume')
+  add('offset_backward', msg.key_offset_backward, function() video.offset(-50, b) end, 'sync')
+  add('offset_forward', msg.key_offset_forward, function() video.offset(50, b) end, 'sync')
+  add('offset_reset', msg.key_offset_reset, function() video.offset(nil, b) end, 'sync')
 end
 
 return M
