@@ -3,6 +3,11 @@
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
 
 ---
+
+[繁體中文說明](doc/video-preview.zhx) · [English manual](doc/video-preview.txt) · [變更紀錄](CHANGELOG.md)
+
+**English** — Use `require('video-preview').setup({ language = 'en' })` to enable English. Run `:checkhealth video-preview` and open `:help video-preview@en` for setup, commands and controls.
+
 每部影片或音樂都有自己的 Neovim buffer。預設使用一般視窗，也可以選用浮窗，同時播放多個本機檔案
 
 `:VideoPreview` 會根據實際的影音串流選擇介面，影片預設無聲，純音訊檔則直接播放聲音
@@ -969,17 +974,24 @@ vim.ui.img 仍是實驗性 API，升級 Neovim 後可用 `:help vim.ui.img` 查�
 
 若誤差固定可調整聲音偏移，若畫面經常跟不上請先降低影格尺寸或 fps
 
+## 版本與變更紀錄
+
+目前所有變更都記在 [CHANGELOG.md](CHANGELOG.md) 的 `Unreleased` 區段，尚未指定發行版號。正式發行時依 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) 使用 `MAJOR.MINOR.PATCH`。公開介面包括本文件與 `:help video-preview` 列出的指令、設定、快捷鍵動作名稱及 Lua API。以底線開頭的函式與內部模組不屬於公開介面
+
 ## 測試
 
 在插件根目錄執行。環境檢查測試會模擬外部工具和終端機回應，不需要影音檔案
 
 ```sh
 nvim --clean -i NONE -l tests/i18n.lua
+nvim --clean -i NONE -l tests/help.lua
 nvim --clean -i NONE -l tests/health.lua
 nvim --clean -i NONE -l tests/keymaps.lua
 ```
 
 `tests/i18n.lua` 檢查語系欄位、格式符號、語言偵測、設定失敗還原和指令說明。帶入影片與音訊檔時也會檢查不同播放器的語言、提示、全螢幕及快捷鍵分組
+
+`tests/help.lua` 會驗證雙語索引、指令和章節連結，並實際執行 `:help` 跳轉
 
 以下指令測試 PNG 解析、影像處理、無聲影片、有聲影片與純音訊播放器
 
