@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## v0.1.0
+
 ### Added
 
 - 可在 Neovim 以 `:VideoPreview` 預覽本機影片，或用 `:AudioPreview` 播放純音訊。支援內嵌封面、曲目資訊與進度條
