@@ -1,0 +1,344 @@
+*video-preview.txt*  Play local video and audio in Neovim
+                   *video-preview* *video-preview.nvim* *videopreview.nvim*
+A player is a listed buffer. Open a file twice for two independent players,
+or show the same buffer in two splits to share playback. Press ? in a player
+to see active mappings. Use :help video-preview@zh for Traditional Chinese.
+
+  1. First steps                       |video-preview-quickstart|
+  2. Commands                          |video-preview-commands|
+  3. Default keys and remapping        |video-preview-keymaps|
+  4. Configuration                     |video-preview-setup|
+  5. Interface language                |video-preview-language|
+  6. Window and display modes          |video-preview-modes|
+  7. Zoom and viewport                 |video-preview-viewbox|
+  8. Audio and background playback     |video-preview-audio|
+  9. Lua API and player state          |video-preview-api|
+ 10. Troubleshooting                   |video-preview-health|
+
+==============================================================================
+1. First steps                                      *video-preview-quickstart*
+
+Use Neovim 0.13 or later. For video and embedded cover art, install FFmpeg
+and use a terminal with Kitty graphics support, such as Ghostty or kitty.
+ffprobe detects audio-only files, metadata, duration and embedded artwork.
+Audio requires mpv 0.40 or later and Unix socket pairs on macOS or Linux.
+
+Once the plugin is on 'runtimepath', try these commands individually. >vim
+    :checkhealth video-preview
+    :vertical VideoPreviewAudio ~/Movies/demo.mov
+    :AudioPreview ~/Music/track.m4a
+<
+Use CTRL-W p to return to your code. Press Space in the player to pause,
+t to enter a time and q to stop. For English, see |video-preview-language|.
+
+==============================================================================
+2. Commands                                           *video-preview-commands*
+
+Each opening command accepts a local path with file completion. Omit the
+path to use the current file or the source of the current player. Escape
+spaces with a backslash. Prefix with :horizontal, :vertical or :tab to
+override the window type once.
+
+:VideoPreview [file]                                           *:VideoPreview*
+    Detect the media type. Videos start silent by default. Audio-only
+    files play with mpv even with audio.enabled set to false.
+
+:VideoPreviewAudio [file]                                 *:VideoPreviewAudio*
+    Request sound for this video. See |video-preview-audio| for fallback.
+
+:VideoPreviewSilent [file]                               *:VideoPreviewSilent*
+    Play video without mpv. An audio-only file needs |:AudioPreview|.
+
+:AudioPreview [file]                                           *:AudioPreview*
+    Play audio only, even from a video. Works without terminal graphics.
+
+Controls target the current player or the most recently used one. Where
+[buf] is shown, give a buffer number from :ls or use Tab completion.
+
+:VideoPreviewHide [buf]                                    *:VideoPreviewHide*
+    Hide the player. See |video-preview-background| for playback behavior.
+
+:VideoPreviewShow [buf]                                    *:VideoPreviewShow*
+    Return to the existing player, reopening its view if necessary.
+
+:VideoPreviewToggle [buf]                                *:VideoPreviewToggle*
+    Pause or resume. Replay from the beginning after the end.
+
+:VideoPreviewStop [buf]                                    *:VideoPreviewStop*
+    Stop this player, release its processes and remove its buffer.
+
+:VideoPreviewStopAll                                    *:VideoPreviewStopAll*
+    Stop all players, including hidden ones.
+
+:VideoPreviewMode {mode}                                   *:VideoPreviewMode*
+    Choose normal, clean or fullscreen. See |video-preview-modes|.
+
+:VideoPreviewFullscreen [buf]                        *:VideoPreviewFullscreen*
+    Toggle fullscreen for a video.
+
+:VideoPreviewInfo [buf]                                    *:VideoPreviewInfo*
+    Toggle the video info line independently in fullscreen.
+
+:VideoPreviewSeek [time]                                   *:VideoPreviewSeek*
+    Enter seconds, MM:SS or HH:MM:SS. Fractions are allowed on seconds.
+    Examples include 90, 1:30 and 0:01:30.5. Omit the time for a prompt.
+    Cancel or submit a blank value to keep the current position.
+
+:VideoPreviewViewBox [X Y [zoom]]                       *:VideoPreviewViewBox*
+    Position a zoomed video. Omit all arguments for a prompt with the
+    current values. See |video-preview-viewbox|.
+
+==============================================================================
+3. Default keys and remapping                          *video-preview-keymaps*
+
+Mappings apply in Normal mode only in player buffers. The ? guide lists
+active keys, aliases and amounts for that player. In the guide, j/k scroll
+and the help, escape and stop mappings close only the guide.
+
+Key           Action              Effect ~
+  ?           help                Show active keys
+  <Space>     toggle              Pause or resume
+  h           seek_backward       Back 5 seconds
+  l           seek_forward        Forward 5 seconds
+  t           seek_to             Enter a time
+  r           restart             Play from the beginning
+  <Esc>       escape              Leave fullscreen or hide the player
+  q           stop                Stop this player
+  f           fullscreen          Toggle fullscreen
+  i           toggle_info         Toggle the info line
+  <lt>        zoom_out            Zoom out
+  >           zoom_in             Zoom in
+  =           zoom_reset          Center at 100%
+  <Left>      pan_left            Pan left when zoomed in
+  <Right>     pan_right           Pan right
+  <Up>        pan_up              Pan up
+  <Down>      pan_down            Pan down
+  <Home>      pan_reset           Center without changing zoom
+  J           quality_down        Decrease decoding resolution
+  K           quality_up          Increase decoding resolution
+  R           quality_reset       Restore initial resolution
+  a           alpha_down          Decrease opacity
+  A           alpha_up            Increase opacity
+  0           alpha_reset         Restore initial opacity
+  m           mute                Toggle mute
+  +           volume_up           Raise volume
+  -           volume_down         Lower volume
+  [           offset_backward     Advance audio by 50 ms
+  ]           offset_forward      Delay audio by 50 ms
+  <Bslash>    offset_reset        Reset audio offset to zero
+
+If Space is your leader, move pause to p. This example also adds F1 to
+the help keys and disables the mute key. >lua
+    require('video-preview').setup({
+      language = 'en',
+      keymaps = { toggle = 'p', help = { '?', '<F1>' }, mute = false },
+    })
+<
+A string replaces all keys for an action. A nonempty list binds aliases.
+Use false for one action, keymaps = false for no mappings, or set
+default_keymaps = false to enable only the actions in keymaps. Use <lt>
+for the less-than key and <Bslash> for the backslash key in Lua strings.
+Set mapleader and maplocalleader first. Duplicate bindings are rejected.
+Short bindings that share a prefix may wait for 'timeoutlen'.
+
+==============================================================================
+4. Configuration                                         *video-preview-setup*
+
+        *video-preview-config* *video-preview-options* *video-preview.setup()*
+Calling setup is optional. It starts from these defaults each time.
+Combine overrides in one call. Existing players keep their own options. >lua
+    require('video-preview').setup({
+      language = 'zh_TW',
+      default_keymaps = true, keymaps = {},
+      display = 'buffer', lifecycle = 'window',
+      mode = 'normal', show_info = true,
+      fullscreen = {
+        initial = false, show_info = false, background = '#000000',
+        preserve_zoom = true, hide_cmdline = true, zindex = 90,
+      },
+      osd = {
+        enabled = true, timeout = 1500,
+        position = 'top_right', fullscreen_only = true,
+      },
+      background = { video = 'audio', audio = 'continue' },
+      ffmpeg = 'ffmpeg', ffprobe = 'ffprobe',
+      fps = 15, width = 640, height = 360,
+      max_width = 7680, max_height = 4320,
+      zoom = { min = 5, max = 400, step = 10, initial = 100 },
+      viewbox = { x = 50, y = 50, step = 5 },
+      alpha = 100, alpha_step = 10,
+      seek = 5, cell_ratio = 2, check_terminal = true,
+      audio = {
+        enabled = false, backend = 'mpv', mpv = 'mpv', volume = 80,
+        volume_min = 0, volume_max = 100, volume_step = 5,
+        muted = false, delay = 0, fallback = true, cover = true,
+      },
+    })
+<
+The seek interval is 0.01 to 86400 seconds. fps accepts integers 1 to 60.
+width and height are pixel limits of at least 16, bounded by max_width and
+max_height. The maximum is 7680 by 4320 or its portrait equivalent. Reduce
+the resolution or fps if playback is slow. cell_ratio is the height of a
+terminal cell divided by its width, from 0.25 to 8.
+
+Set ffmpeg, ffprobe and audio.mpv to executable names or absolute paths.
+With ffprobe = false, use |:AudioPreview| for audio. Detection, file tags,
+video duration and artwork lookup are unavailable.
+
+==============================================================================
+5. Interface language                                 *video-preview-language*
+
+                                                          *video-preview-i18n*
+Use language = 'en' for English, 'zh_TW' for Traditional Chinese (default)
+or 'auto' to detect the language. Regional spellings such as en-US, zh-TW
+and zh-Hant-TW work too. Auto reads v:lang. For C, POSIX or an empty locale
+it checks LC_ALL, LC_MESSAGES and LANG in order. TW, HK, MO and Hant Chinese
+locales select Traditional Chinese. Other locales use English.
+
+A successful setup changes command descriptions, future health checks and
+new players. A language passed to open applies only to that player. >lua
+    local video = require('video-preview')
+    local ok, buf = video.open('~/Movies/demo.mov', { language = 'en' })
+    if ok then vim.print(video.status(buf).language) end
+<
+An unsupported explicit value raises an error. Missing translations fall
+back to English. File tags and external diagnostics keep their original
+text. Help uses 'helplang' independently. Use :help video-preview@en or
+:help video-preview@zh to select a manual directly.
+
+==============================================================================
+6. Window and display modes                              *video-preview-modes*
+
+display selects buffer, split, vsplit, tab or float. A buffer normally
+reuses the current window. If it cannot be replaced, a split is opened.
+
+normal      Show playback info above the video.
+clean       Hide info and window decorations. Press i to restore them.
+fullscreen  Cover the editor with a floating window. Press f or Esc to
+            return to the previous view. Press i to toggle its own info.
+
+An explicit mode overrides show_info and fullscreen.initial. The fullscreen
+background uses #RRGGBB. Set fullscreen.preserve_zoom = false to start at
+100% in fullscreen and restore the previous crop on exit. Fullscreen zindex
+accepts 1 to 98. hide_cmdline temporarily hides the command line.
+
+OSD hints use the VideoPreviewOSD highlight. Set osd.fullscreen_only to
+false to show them in all video modes. Choose top_left, top_right,
+bottom_left or bottom_right for osd.position. osd.timeout is in milliseconds.
+
+==============================================================================
+7. Zoom and viewport                                   *video-preview-viewbox*
+
+Zoom below 100% shrinks the image. Above 100% the decoder crops the source.
+X and Y run from 0 to 100 across the available travel. The top left is 0 0
+and the center is 50 50. Use these commands in a video player. >vim
+    :VideoPreviewViewBox 100 0 400
+    :VideoPreviewViewBox 50 50
+<
+The first command magnifies the top right. The second centers it without
+changing zoom. Arrow keys accept a count, so 3<Right> moves 15 percentage
+points by default. Home centers the view. The = key also resets zoom.
+To set the crop and zoom in one call, use named fields. >lua
+    require('video-preview').viewbox({ x = 100, y = 0, zoom = 200 })
+<
+
+zoom.min ranges from 1 to 100, zoom.max from 100 to 400 and zoom.step from
+1 to 400. Use integer percentages for zoom and opacity. viewbox.step can
+be 0.01 to 100. Coordinates are rounded to two decimals. alpha = 0 is fully
+transparent and 100 is opaque. J/K change the decoding limit independently.
+
+==============================================================================
+8. Audio and background playback                         *video-preview-audio*
+
+audio = true is shorthand for audio.enabled = true. With audio.fallback
+enabled, a video can continue silently when sound fails. Audio-only players
+require working audio. Use audio.cover = false to skip embedded artwork.
+
+Volume limits are integers with 0 <= volume_min < volume_max <= 1000. The
+volume must be in range. The omitted default is clamped to fit. Values over
+100 amplify the signal and may distort it. volume_step ranges from 1 to 1000.
+For video, delay runs from -5000 to 5000 ms. Positive values delay sound.
+
+                          *video-preview-background* *video-preview-lifecycle*
+When no player view is visible in the current tab, background.video selects
+audio (stop decoding video but advance time), continue (keep decoding) or
+pause (resume when visible). background.audio accepts continue or pause.
+A manual pause survives hiding. Use |:VideoPreviewShow| to return.
+
+With lifecycle = 'window', closing the last window displaying a player
+stops it. Use 'buffer' to keep it until unload. Switching buffers or hiding
+a player keeps it in both modes. Pressing q stops that player, while :q
+closes a window. Exiting Neovim ends all playback.
+
+==============================================================================
+9. Lua API and player state                                *video-preview-api*
+
+                                    *video-preview-lua* *video-preview.open()*
+Use local video = require('video-preview'). The final buf argument on player
+controls is optional. Omit it to target the current or last player. Pass 0
+to target only the current buffer. >lua
+    local video = require('video-preview')
+    local ok, buf = video.open('~/Movies/demo.mov', {
+      audio = true, display = 'vsplit', mode = 'clean', language = 'en',
+    })
+    if ok then vim.print(video.status(buf)) end
+<
+open(path, opts) returns true and the buffer number when accepted, or false
+on immediate failure. Probing and decoding are asynchronous. Accepted
+options are audio, audio_only, display, mode, fullscreen and language.
+mode takes priority over fullscreen. Wait for the appropriate kind or
+audio.ready before sending media-specific controls.
+
+  toggle(buf)                  Pause or resume
+  restart(buf)                 Replay from the start
+  seek(seconds, buf)           Seek by a signed number of seconds
+  seek_to(time, buf)           Seek to a time or prompt with nil
+  hide(buf)                    Hide this player
+  show(buf)                    Show this player
+  stop(buf)                    Stop this player
+  stop_all()                   Stop every player
+  set_mode(mode, buf)          Set normal, clean or fullscreen
+  enter_fullscreen(buf)        Enter fullscreen
+  exit_fullscreen(buf)         Leave fullscreen
+  toggle_fullscreen(buf)       Toggle fullscreen
+  toggle_info(buf)             Toggle video info
+  viewbox(value, buf)          Use 'X Y [zoom]', named fields or nil
+  pan(dx, dy, buf)             Move by percentage points
+  zoom(delta, buf)             Adjust zoom or reset with nil
+  quality(delta, buf)          Adjust steps or reset with nil
+  alpha(delta, buf)            Adjust opacity or reset with nil
+  mute(buf)                    Toggle mute
+  volume(delta, buf)           Change volume in percentage points
+  offset(ms, buf)              Adjust delay or reset with nil
+
+        *video-preview-status* *video-preview.status()* *video-preview.list()*
+status(buf) returns nil for a missing player. list() returns player states
+sorted by buffer number. A state includes the following fields.
+
+    buf, path, kind (loading, video or audio), language (zh_TW or en)
+    position and duration in seconds, paused, ended, hidden, decoding
+    mode, display, lifecycle, fullscreen, show_info, win and wins
+    title, artist, album and cover (whether artwork is visible)
+    zoom, alpha, width, height and viewbox = { x, y } for video
+    audio = { enabled, ready, muted, volume, volume_min, volume_max,
+              volume_step, delay, pts, error }
+
+Unknown duration and unavailable fields may be nil. Use language for the
+resolved interface locale. Machine-readable state names are unchanged.
+
+==============================================================================
+10. Troubleshooting                                     *video-preview-health*
+
+                                               *video-preview-troubleshooting*
+Run :checkhealth video-preview inside the terminal used for playback.
+
+No image       Test in Ghostty or kitty outside tmux or SSH. Disabling
+               check_terminal skips probing only. It cannot add graphics.
+No sound       Try |:VideoPreviewAudio|. Check mpv, the audio device and
+               status().audio.error. Plain |:VideoPreview| starts silent
+               for video files by default.
+No artwork     Check ffprobe, FFmpeg, audio.cover and embedded artwork.
+No help tag    Check 'runtimepath' and run :helptags doc from the plugin
+               root. The archive already includes both tag indexes.
+
+ vim:tw=78:ts=8:noet:ft=help:norl:

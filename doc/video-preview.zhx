@@ -1,0 +1,334 @@
+*video-preview.zhx*  在 Neovim 播放本機影片與音樂
+                   *video-preview* *video-preview.nvim* *videopreview.nvim*
+每個播放器都是一個 buffer。同一檔案開兩次可以分別控制進度，在兩個視窗
+顯示同一個 buffer 則共用播放狀態。在播放器按 ? 查看當前可用的快捷鍵
+要看英文版，請執行 :help video-preview@en
+
+  1. 快速開始                          |video-preview-quickstart|
+  2. 播放與控制指令                    |video-preview-commands|
+  3. 預設快捷鍵與改鍵                  |video-preview-keymaps|
+  4. 完整預設設定                      |video-preview-setup|
+  5. 介面語言                          |video-preview-language|
+  6. 視窗與顯示模式                    |video-preview-modes|
+  7. 縮放與可視區                      |video-preview-viewbox|
+  8. 音訊與背景播放                    |video-preview-audio|
+  9. Lua API 與播放器狀態              |video-preview-api|
+ 10. 疑難排解                          |video-preview-health|
+
+==============================================================================
+1. 快速開始                                         *video-preview-quickstart*
+
+需要 Neovim 0.13 以上。顯示影片和內嵌封面需要 FFmpeg 和支援 Kitty 圖形
+協定的終端機，例如 Ghostty 或 kitty。ffprobe 負責辨識純音訊、讀取標籤、
+取得片長及定位封面。聲音播放需要 mpv 0.40 以上，並使用 macOS 或 Linux
+的 Unix socket pair
+
+確認插件已加入 'runtimepath' 後，可以分別試用下列指令 >vim
+    :checkhealth video-preview
+    :vertical VideoPreviewAudio ~/Movies/demo.mov
+    :AudioPreview ~/Music/track.m4a
+<
+按 CTRL-W p 回到編輯區。在播放器按 Space 暫停、t 跳到指定時間、q 停止
+調整語言請見 |video-preview-language|
+
+==============================================================================
+2. 播放與控制指令                                     *video-preview-commands*
+
+開啟指令接受本機檔案路徑，可按 Tab 補全。省略路徑時使用當前檔案或目前
+播放器的來源檔案。路徑含空格時，在空格前加反斜線。可在指令前加上
+:horizontal、:vertical 或 :tab，單次指定視窗類型
+
+:VideoPreview [file]                                           *:VideoPreview*
+    自動判斷媒體類型。影片預設無聲，純音訊檔即使在 audio.enabled 為
+    false 時也會以 mpv 播放
+
+:VideoPreviewAudio [file]                                 *:VideoPreviewAudio*
+    單次開啟有聲影片。聲音無法播放時的行為請見 |video-preview-audio|
+
+:VideoPreviewSilent [file]                               *:VideoPreviewSilent*
+    不啟動 mpv，只播放影像。純音訊檔請用 |:AudioPreview|
+
+:AudioPreview [file]                                           *:AudioPreview*
+    只播放聲音，也能用來聽影片音軌。文字介面不需要終端機支援圖片
+
+以下指令優先控制當前播放器，其次為最近使用的播放器。標有 [buf] 的指令
+可接 :ls 列出的 buffer 編號，也可按 Tab 補全
+
+:VideoPreviewHide [buf]                                    *:VideoPreviewHide*
+    隱藏播放器。背景行為請見 |video-preview-background|
+
+:VideoPreviewShow [buf]                                    *:VideoPreviewShow*
+    回到已有的播放器，必要時重新開啟視窗
+
+:VideoPreviewToggle [buf]                                *:VideoPreviewToggle*
+    暫停或繼續。播放結束後再執行會從頭重播
+
+:VideoPreviewStop [buf]                                    *:VideoPreviewStop*
+    停止該播放器，結束子程序並移除播放器 buffer
+
+:VideoPreviewStopAll                                    *:VideoPreviewStopAll*
+    停止全部播放器，包含隱藏中的播放器
+
+:VideoPreviewMode {mode}                                   *:VideoPreviewMode*
+    選擇 normal、clean 或 fullscreen。詳見 |video-preview-modes|
+
+:VideoPreviewFullscreen [buf]                        *:VideoPreviewFullscreen*
+    進入或退出影片全螢幕模式
+
+:VideoPreviewInfo [buf]                                    *:VideoPreviewInfo*
+    切換影片資訊列。全螢幕與原視窗的資訊列可分別控制
+
+:VideoPreviewSeek [time]                                   *:VideoPreviewSeek*
+    可輸入秒數、分:秒或時:分:秒，秒數可含小數。例如 90、1:30 或
+    0:01:30.5。省略參數時開啟輸入框，取消或留白會保留原本的位置
+
+:VideoPreviewViewBox [X Y [zoom]]                       *:VideoPreviewViewBox*
+    指定放大後的可視區。省略所有參數時開啟輸入框，帶入目前的值
+    詳見 |video-preview-viewbox|
+
+==============================================================================
+3. 預設快捷鍵與改鍵                                    *video-preview-keymaps*
+
+快捷鍵只在播放器 buffer 的普通模式生效。按 ? 查看該播放器的可用按鍵、
+別名與實際步進。在說明視窗內可以用 j/k 捲動，按 help、escape 或 stop
+對應的鍵只會關閉說明
+
+按鍵          動作                用途 ~
+  ?           help                顯示目前可用的快捷鍵
+  <Space>     toggle              暫停或繼續
+  h           seek_backward       倒退 5 秒
+  l           seek_forward        快進 5 秒
+  t           seek_to             輸入指定時間
+  r           restart             從頭播放
+  <Esc>       escape              退出全螢幕或隱藏播放器
+  q           stop                停止該播放器
+  f           fullscreen          切換全螢幕
+  i           toggle_info         切換資訊列
+  <lt>        zoom_out            縮小畫面
+  >           zoom_in             放大畫面
+  =           zoom_reset          還原為 100% 並置中
+  <Left>      pan_left            放大後向左移動
+  <Right>     pan_right           向右移動
+  <Up>        pan_up              向上移動
+  <Down>      pan_down            向下移動
+  <Home>      pan_reset           置中並保留倍率
+  J           quality_down        降低解碼解析度
+  K           quality_up          提高解碼解析度
+  R           quality_reset       還原初始解析度
+  a           alpha_down          降低不透明度
+  A           alpha_up            提高不透明度
+  0           alpha_reset         還原初始不透明度
+  m           mute                切換靜音
+  +           volume_up           提高音量
+  -           volume_down         降低音量
+  [           offset_backward     聲音提前 50 毫秒
+  ]           offset_forward      聲音延後 50 毫秒
+  <Bslash>    offset_reset        影音偏移歸零
+
+假設 Space 已當作 Leader，想用 p 暫停、用 ? 或 F1 開啟說明，並停用
+靜音鍵，可以把以下設定併入原有的 setup 呼叫 >lua
+    require('video-preview').setup({
+      language = 'zh_TW',
+      keymaps = { toggle = 'p', help = { '?', '<F1>' }, mute = false },
+    })
+<
+字串會取代該動作的按鍵，非空清單可指定別名。用 false 停用單一動作，
+用 keymaps = false 停用全部快捷鍵。若只要啟用自己指定的動作，請設定
+default_keymaps = false，再於 keymaps 逐項指定
+
+在 Lua 字串中可以用 <lt> 代表小於符號、<Bslash> 代表反斜線。請先設定
+mapleader 和 maplocalleader。重複指定的按鍵會回報錯誤。若短按鍵與較長
+的組合共用前綴，可能需要等待 'timeoutlen'
+
+==============================================================================
+4. 完整預設設定                                          *video-preview-setup*
+
+        *video-preview-config* *video-preview-options* *video-preview.setup()*
+未呼叫 setup 也能使用。每次呼叫都從以下預設值重新建立設定，只需傳入
+想修改的欄位。已開啟的播放器保留原本的設定 >lua
+    require('video-preview').setup({
+      language = 'zh_TW',
+      default_keymaps = true, keymaps = {},
+      display = 'buffer', lifecycle = 'window',
+      mode = 'normal', show_info = true,
+      fullscreen = {
+        initial = false, show_info = false, background = '#000000',
+        preserve_zoom = true, hide_cmdline = true, zindex = 90,
+      },
+      osd = {
+        enabled = true, timeout = 1500,
+        position = 'top_right', fullscreen_only = true,
+      },
+      background = { video = 'audio', audio = 'continue' },
+      ffmpeg = 'ffmpeg', ffprobe = 'ffprobe',
+      fps = 15, width = 640, height = 360,
+      max_width = 7680, max_height = 4320,
+      zoom = { min = 5, max = 400, step = 10, initial = 100 },
+      viewbox = { x = 50, y = 50, step = 5 },
+      alpha = 100, alpha_step = 10,
+      seek = 5, cell_ratio = 2, check_terminal = true,
+      audio = {
+        enabled = false, backend = 'mpv', mpv = 'mpv', volume = 80,
+        volume_min = 0, volume_max = 100, volume_step = 5,
+        muted = false, delay = 0, fallback = true, cover = true,
+      },
+    })
+<
+seek 可設 0.01 至 86400 秒。fps 接受 1 至 60 的整數。width 與 height
+是初始解碼尺寸上限，至少 16 像素，且不得超過 max_width 和 max_height
+上限為 7680×4320 或直式的 4320×7680。播放不順時，可降低解析度或 fps
+cell_ratio 是終端機字格的高度除以寬度，範圍為 0.25 至 8
+
+ffmpeg、ffprobe 和 audio.mpv 接受執行檔名稱或完整路徑。設定
+ffprobe = false 會停用自動辨識、檔案標籤、影片長度偵測與封面定位
+此時請使用 |:AudioPreview| 播放純音訊檔
+
+==============================================================================
+5. 介面語言                                           *video-preview-language*
+
+                                                          *video-preview-i18n*
+language 可用 'zh_TW'（繁體中文，預設）、'en'（英文）或 'auto'（自動）
+也接受 zh-TW、zh-Hant-TW 及 en-US 等寫法。自動模式讀取 v:lang，若為
+C、POSIX 或空值，則依序採用 LC_ALL、LC_MESSAGES、LANG 的第一個非空值
+偵測到 TW、HK、MO 或 Hant 中文語系時使用繁中，其他語系使用英文
+
+setup 成功後，指令說明、下次健康檢查與新播放器都採用新語言。要讓單一
+播放器使用英文，可直接在 open 時指定 >lua
+    local video = require('video-preview')
+    local ok, buf = video.open('~/Movies/demo.mov', { language = 'en' })
+    if ok then vim.print(video.status(buf).language) end
+<
+手動指定不支援的語言會回報錯誤。缺少的翻譯欄位使用英文。檔案標籤與
+外部工具原始診斷保留原文。說明文件由 'helplang' 獨立控制，也可以直接
+使用 :help video-preview@zh 或 :help video-preview@en
+
+==============================================================================
+6. 視窗與顯示模式                                        *video-preview-modes*
+
+display 可選 buffer、split、vsplit、tab 或 float。buffer 預設沿用當前
+視窗，無法直接取代時會改用分割視窗
+
+normal      在影片上方顯示資訊列
+clean       隱藏資訊列及視窗裝飾，按 i 可還原
+fullscreen  以浮窗覆蓋編輯區。按 f 或 Esc 回到原畫面。按 i 獨立切換
+            全螢幕資訊列
+
+明確指定的 mode 優先於 show_info 和 fullscreen.initial。全螢幕背景使用
+#RRGGBB。將 fullscreen.preserve_zoom 設為 false 時，全螢幕會以 100%
+置中開啟，退出後還原原本的可視區。fullscreen.zindex 可設 1 至 98
+hide_cmdline 控制是否暫時隱藏命令列
+
+操作提示使用 VideoPreviewOSD 高亮群組。設 osd.fullscreen_only = false
+可在所有影片模式顯示。osd.position 接受 top_left、top_right、
+bottom_left 或 bottom_right。osd.timeout 以毫秒為單位
+
+==============================================================================
+7. 縮放與可視區                                        *video-preview-viewbox*
+
+低於 100% 時縮小顯示，高於 100% 時從來源畫面裁切。X、Y 是可移動範圍的
+百分比，從 0 到 100。左上角為 0 0，中央為 50 50。可在影片中依序執行 >vim
+    :VideoPreviewViewBox 100 0 400
+    :VideoPreviewViewBox 50 50
+<
+第一行放大到右上角，第二行維持倍率並置中。方向鍵接受次數前綴，預設按
+3<Right> 向右移動 15 個百分點。Home 只置中，按 = 則同時恢復 100%
+若要用 Lua 一次指定座標和倍率，請使用具名欄位 >lua
+    require('video-preview').viewbox({ x = 100, y = 0, zoom = 200 })
+<
+
+zoom.min 可設 1 至 100、zoom.max 可設 100 至 400，zoom.step 可設
+1 至 400。縮放與不透明度使用整數百分比。viewbox.step 可設 0.01 至 100
+座標四捨五入到小數點後兩位。alpha 為 0 時全透明，100 時完全不透明
+J 和 K 只調整解碼尺寸上限，不會改變縮放倍率
+
+==============================================================================
+8. 音訊與背景播放                                        *video-preview-audio*
+
+audio = true 是 audio.enabled = true 的簡寫。開啟 audio.fallback 後，
+影片播放聲音失敗時可繼續無聲預覽。純音訊播放需要可用的音訊輸出
+可設定 audio.cover = false 略過內嵌封面
+
+音量上下限須為整數，符合 0 <= volume_min < volume_max <= 1000。指定
+volume 時須在範圍內，省略時會自動限制在上下限。超過 100 會放大音訊，
+可能造成失真。volume_step 可設 1 至 1000。影片的聲音偏移 delay 可設
+-5000 至 5000 毫秒，正值表示聲音延後
+
+                          *video-preview-background* *video-preview-lifecycle*
+目前分頁沒有視窗顯示播放器時，background.video 可選 audio（停止解碼
+影像但時間繼續）、continue（繼續解碼）或 pause（暫停，顯示後自動恢復）
+background.audio 可選 continue 或 pause。手動暫停的內容仍會保持暫停
+用 |:VideoPreviewShow| 回到原本的播放器
+
+lifecycle 為 'window' 時，關閉最後一個顯示播放器的視窗會停止播放
+設為 'buffer' 可保留到 buffer 卸載。切換 buffer 或隱藏時兩者都會保留
+按 q 停止該播放器，:q 關閉視窗。退出 Neovim 會結束全部播放
+
+==============================================================================
+9. Lua API 與播放器狀態                                    *video-preview-api*
+
+                                    *video-preview-lua* *video-preview.open()*
+先取得 local video = require('video-preview')。控制函式最後的 buf 可以
+省略，預設選擇當前或最近使用的播放器。傳入 0 時只選當前 buffer >lua
+    local video = require('video-preview')
+    local ok, buf = video.open('~/Movies/demo.mov', {
+      audio = true, display = 'vsplit', mode = 'clean', language = 'en',
+    })
+    if ok then vim.print(video.status(buf)) end
+<
+open(path, opts) 接受請求後回傳 true 與 buffer 編號，立即失敗時回傳
+false。媒體辨識與解碼是非同步的。可指定 audio、audio_only、display、
+mode、fullscreen 和 language，mode 優先於 fullscreen。控制特定媒體時
+請先確認 kind 或 audio.ready
+
+  toggle(buf)                  暫停或繼續
+  restart(buf)                 從頭播放
+  seek(seconds, buf)           按正負秒數相對跳轉
+  seek_to(time, buf)           跳到指定時間，nil 開啟輸入框
+  hide(buf)                    隱藏播放器
+  show(buf)                    回到播放器
+  stop(buf)                    停止該播放器
+  stop_all()                   停止全部播放器
+  set_mode(mode, buf)          選用 normal、clean 或 fullscreen
+  enter_fullscreen(buf)        進入全螢幕
+  exit_fullscreen(buf)         退出全螢幕
+  toggle_fullscreen(buf)       切換全螢幕
+  toggle_info(buf)             切換資訊列
+  viewbox(value, buf)          座標字串、具名欄位表或 nil
+  pan(dx, dy, buf)             依百分點平移
+  zoom(delta, buf)             增減縮放百分點，nil 重設
+  quality(delta, buf)          增減解析度級數，nil 重設
+  alpha(delta, buf)            增減不透明度百分點，nil 重設
+  mute(buf)                    切換靜音
+  volume(delta, buf)           增減音量百分點
+  offset(ms, buf)              增減偏移毫秒數，nil 歸零
+
+        *video-preview-status* *video-preview.status()* *video-preview.list()*
+status(buf) 查無播放器時回傳 nil。list() 依 buffer 編號排序，回傳每個
+播放器的狀態。常用欄位如下
+
+    buf、path、kind（loading、video 或 audio）、language（zh_TW 或 en）
+    position 與 duration（秒）、paused、ended、hidden、decoding
+    mode、display、lifecycle、fullscreen、show_info、win 與 wins
+    title、artist、album、cover（目前是否顯示封面）
+    影片另有 zoom、alpha、width、height、viewbox = { x, y }
+    audio 內有 enabled、ready、muted、volume、volume_min、volume_max、
+    volume_step、delay、pts 和 error
+
+未知片長與不適用的欄位可能為 nil。language 是實際使用的介面語言，
+kind 等程式判斷用的代號維持不變
+
+==============================================================================
+10. 疑難排解                                            *video-preview-health*
+
+                                               *video-preview-troubleshooting*
+請在實際播放的終端機執行 :checkhealth video-preview
+
+沒有畫面    先在 Ghostty 或 kitty 直接測試，再檢查 tmux 或 SSH 的轉送
+            關閉 check_terminal 只略過探測，終端機仍需支援圖形協定
+沒有聲音    影片預設無聲，請試 |:VideoPreviewAudio|。另可檢查 mpv、
+            音訊輸出裝置及 status().audio.error
+沒有封面    請確認 ffprobe、FFmpeg、audio.cover 和檔案內嵌的封面
+找不到說明  確認插件已加入 'runtimepath'，再於插件根目錄執行
+            :helptags doc。ZIP 已附兩份索引
+
+ vim:tw=78:ts=8:noet:ft=help:norl:
