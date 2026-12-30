@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## v0.2.0
+
 ### Added
 
 - 支援 YouTube 公開直播、HLS 與 MPEG-DASH 直播和回放、RTSP 攝影機及 RTMP 直連。新增 `:VideoPreviewLive {URL}`、`open()` 的 `live`、`rtsp_transport` 與 `network.rtsp_transport`，RTSP 預設 TCP，亦可選 UDP
