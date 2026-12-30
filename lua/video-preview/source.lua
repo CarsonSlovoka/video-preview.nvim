@@ -1,9 +1,11 @@
 local http = require('video-preview.http')
 local media = require('video-preview.media')
 local ytdlp = require('video-preview.ytdlp')
+local manifest = require('video-preview.manifest')
 local M = {}
 
 ---@class VideoPreview.Network
+---@field rtsp_transport 'tcp'|'udp'
 ---@field enabled boolean
 ---@field timeout integer Milliseconds per operation
 ---@field cache {enabled:boolean, max_bytes:integer} Forward packet buffer in mpv
@@ -13,6 +15,9 @@ local M = {}
 ---@class VideoPreview.Source
 ---@field url string Private original URL, used again on expiry
 ---@field route 'auto'|'direct'|'site'
+---@field realtime? 'rtsp'|'rtmp'
+---@field live boolean Current playback uses the live edge
+---@field live_override? boolean Explicit live or VOD selection for this URL
 ---@field quality string
 ---@field label string Host only, safe for the buffer name
 ---@field resolved? VideoPreview.Resolved
@@ -30,6 +35,7 @@ local M = {}
 M.defaults = {
   enabled = true,
   timeout = 15000,
+  rtsp_transport = 'tcp',
   cache = { enabled = true, max_bytes = 33554432 },
   reconnect = { enabled = true, attempts = 3, delay = 1000 },
   ytdlp = { enabled = true, executable = 'yt-dlp', timeout = 60000, quality = '720p', playlist = false, thumbnail = true },
@@ -55,6 +61,8 @@ function M.validate(opts, msg)
   local function range(key, n, lo, hi)
     assert(n % 1 == 0 and n >= lo and n <= hi, msg.invalid_value:format('network.' .. key))
   end
+  assert(opts.rtsp_transport == 'tcp' or opts.rtsp_transport == 'udp',
+    msg.invalid_value:format('network.rtsp_transport'))
   range('ytdlp.timeout', opts.ytdlp.timeout, 100, 600000)
   range('timeout', opts.timeout, 100, 600000)
   range('reconnect.attempts', opts.reconnect.attempts, 0, 10)
@@ -79,15 +87,22 @@ end
 ---@return VideoPreview.Source? source Nil for local paths
 ---@return string? problem
 function M.new(path, opts, network, msg)
+  if opts.live ~= nil and type(opts.live) ~= 'boolean' then return nil, msg.invalid_value:format('live') end
   local quality = opts.quality or network.ytdlp.quality
   if opts.quality ~= nil and not M.quality(opts.quality) then return nil, msg.net_quality end
   local route = opts.source == nil and 'auto' or opts.source
   if route ~= 'auto' and route ~= 'direct' and route ~= 'site' then return nil, msg.net_route end
-  if not path:match('^[%a][%w+.-]*://') and route == 'auto' then return end
-  if not http.valid(path) then return nil, msg.net_url end
+  if not path:match('^[%a][%w+.-]*://') and route == 'auto' and not opts.live then return end
+  if not http.valid(path, true) then return nil, msg.net_url end
   if not network.enabled then return nil, msg.net_disabled end
   local url = path:gsub('^%a+', string.lower)
-  local host = url:match('^https?://([^/?#]+)'):lower()
+  local host = url:match('^%a+://([^/?#]+)'):lower()
+  local realtime = url:match('^(rtsp)://') or url:match('^(rtmp)://')
+  if realtime then
+    if route == 'site' then return nil, msg.net_route end
+    if opts.live == false then return nil, msg.invalid_value:format('live') end
+    route = 'direct'
+  end
   if #host > 255 then return nil, msg.net_url end
   if route == 'auto' then
     local ext = url:match('^[^?#]+'):lower():match('%.(%w+)$')
@@ -102,7 +117,17 @@ function M.new(path, opts, network, msg)
   if route == 'site' and (not network.ytdlp.enabled or vim.fn.executable(network.ytdlp.executable) ~= 1) then
     return nil, msg.net_missing
   end
-  return { url = url, label = host, route = route, quality = quality, attempts = 0, epoch = 0 }
+  return {
+    url = url,
+    label = host,
+    route = route,
+    quality = quality,
+    attempts = 0,
+    epoch = 0,
+    realtime = realtime,
+    live_override = opts.live,
+    live = opts.live == true or realtime ~= nil
+  }
 end
 
 ---Match byte columns like nvim_win_get_cursor. Strip unbalanced markup.
@@ -112,7 +137,7 @@ end
 function M.extract(line, column)
   local start = 1
   while true do
-    local a, b = line:find("[Hh][Tt][Tt][Pp][Ss]?://[^%s<>\"'\096]+", start)
+    local a, b = line:find("[%a]+://[^%s<>\"'\096]+", start)
     if not a then return end
     local url = line:sub(a, b):gsub('[,.;!]+$', '')
     for _, pair in ipairs({ '()', '[]', '{}' }) do
@@ -123,7 +148,7 @@ function M.extract(line, column)
         url, closes = url:sub(1, -2), closes - 1
       end
     end
-    if (not column or (column >= a - 1 and column < a - 1 + #url)) and http.valid(url) then
+    if (not column or (column >= a - 1 and column < a - 1 + #url)) and http.valid(url, true) then
       return url
     end
     start = b + 1
@@ -215,6 +240,18 @@ function M.resolve(s, done)
           or error == msg.net_formats or error == msg.net_missing or error == msg.net_size
           or error == msg.net_auth or error == msg.net_tls or error == msg.net_rate_limited)
       end
+      net.route = 'site'
+      if cat.dash and #cat.variants == 0 and not (s.force_audio and cat.sound) then
+        if not cfg.ffprobe then return done(nil, msg.net_dash_probe, true) end
+        s.probe = media.probe(cat.dash, cfg, function(info)
+          if not active() then return end
+          s.probe = nil
+          if not info or info.protocol ~= 'dash' then return done(nil, msg.net_dash_probe) end
+          done(manifest.resolve(cat.dash, info, net.quality, cat))
+        end)
+        if not s.probe then return done(nil, msg.net_dash_probe, true) end
+        return
+      end
       local result = ytdlp.select(cat, net.quality)
       if cat.uncertain and #cat.variants == 1 and not cat.sound then
         s.probe = media.probe(result.video, cfg, function(info)
@@ -234,9 +271,9 @@ function M.resolve(s, done)
     end)
   end
   if net.route == 'site' then return site() end
-  local stream = http.stream(net.url)
+  local stream = http.direct(net.url)
   local function direct(info)
-    done({ video = stream, audio = stream, info = info or {} })
+    done(manifest.resolve(stream, info or {}, net.quality))
   end
   local probe = cfg.ffprobe and vim.fn.executable(cfg.ffprobe) == 1
   local extractor = cfg.network.ytdlp

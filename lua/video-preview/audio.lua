@@ -11,9 +11,12 @@ local http = require('video-preview.http')
 ---@field http_error? string Classified error only
 ---@field failing? boolean A terminal event is waiting for the warning pipe
 ---@field proc? uv.uv_process_t
+---@field feeder? uv.uv_process_t RTMP audio decoder writing PCM to mpv stdin
 ---@field timer uv.uv_timer_t Startup, seek or delayed release timer
 ---@field generation integer Reject replies from an obsolete seek
 ---@field network? VideoPreview.Network
+---@field live? boolean No seeking, even during resync
+---@field live_origin? number First audio timestamp for streams with wall-clock PTS
 ---@field buffering? boolean mpv is waiting for network input
 ---@field stalled? boolean Paused by video backpressure
 ---@field ready? boolean
@@ -51,6 +54,7 @@ function Audio:close()
   close(self.timer)
   close(self.pipe)
   close(self.log)
+  if self.feeder and not self.feeder:is_closing() then self.feeder:kill('sigkill') end
   -- mpv also exits on IPC EOF. Do not leave a child behind on VimLeavePre.
   if self.proc and not self.proc:is_closing() then
     self.proc:kill('sigkill')
@@ -133,7 +137,7 @@ function Audio:locate()
   -- A fresh stream is already at zero. Some HTTP endpoints reject even a zero seek.
   if self.network and not self.started then
     self.started = true
-    if offset == 0 then
+    if self.live or offset == 0 then
       self.timer:stop()
       self.ready = true
       if self.solo and not self.stay_paused then self:clock() end
@@ -199,6 +203,11 @@ end
 function Audio:message(msg, received)
   if self.failing then return end
   local event, id = msg.event, msg.request_id
+  if self.live and event == 'property-change' and type(msg.data) == 'number'
+      and (msg.name == 'audio-pts' or msg.name == 'time-pos') then
+    self.live_origin = self.live_origin or msg.data
+    msg.data = math.max(0, msg.data - self.live_origin)
+  end
   if event == 'end-file' or event == 'shutdown' then
     return self:fail(self.msg.mpv_unavailable)
   elseif event == 'playback-restart' then
@@ -270,12 +279,51 @@ function Audio:read(data)
   end
 end
 
+-- mpv can issue an initial refresh seek when selecting an RTMP audio
+-- track, even for live-only servers. A nonseekable PCM input avoids this.
+-- The two children share an anonymous socket. Lua never queues audio bytes.
+---@param self VideoPreview.Audio
+---@param stream VideoPreview.Stream
+---@param exe string
+---@param env string[]
+---@return integer? fd Owned by the caller until mpv has inherited it
+local function feed_rtmp(self, stream, exe, env)
+  local args = { '-nostdin', '-hide_banner', '-v', 'error' }
+  local options, url = http.input(stream, { network = self.network })
+  vim.list_extend(args, options)
+  vim.list_extend(args, { '-i', url, '-map', '0:a:0', '-vn', '-sn', '-dn',
+    '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s16le', '-flush_packets', '1', '-f', 's16le', 'pipe:1' })
+  local sockets = uv.socketpair()
+  if not sockets then return end
+  local ok, child = pcall(uv.spawn, exe, {
+    args = args, env = env, stdio = { nil, sockets[2], nil },
+  }, function()
+    close(self.feeder)
+    -- RTMP can end cleanly on disconnect. With --keep-open, mpv can
+    -- stay alive at EOF, so treat this like a decoder failure.
+    if not self.closed then self:fail(self.msg.mpv_unavailable) end
+  end)
+  uv.fs_close(sockets[2])
+  if not ok or not child then
+    uv.fs_close(sockets[1])
+    return
+  end
+  self.feeder = child
+  return sockets[1]
+end
+
 ---@param path string|VideoPreview.Stream
+---@param cfg table Resolved audio settings for this player
+---@param failure fun(reason:string)
+---@param solo boolean
+---@param msg? table<string,string>
 ---@param network? VideoPreview.Network
+---@param tempo? VideoPreview.Tempo
+---@param live? boolean
+---@param ffmpeg? string Decoder for non-seekable RTMP audio
 ---@return VideoPreview.Audio? audio
 ---@return string? error
----@param tempo? VideoPreview.Tempo
-function Audio.open(path, cfg, failure, solo, msg, network, tempo)
+function Audio.open(path, cfg, failure, solo, msg, network, tempo, live, ffmpeg)
   tempo = tempo or require('video-preview.tempo').new()
   msg = msg or i18n.get()
   if vim.fn.executable(cfg.mpv) ~= 1 then return nil, msg.missing_exe:format(cfg.mpv) end
@@ -299,8 +347,20 @@ function Audio.open(path, cfg, failure, solo, msg, network, tempo)
     '--audio-pitch-correction=yes', '--speed=' .. (('%.8g'):format(tempo.rate):gsub(',', '.')),
     '--input-ipc-client=fd://3',
   }
-  if network then
+  local rtmp = live and network and path.realtime == 'rtmp' and path
+  if rtmp then
+    if not ffmpeg or vim.fn.executable(ffmpeg) ~= 1 then
+      return nil, msg.missing_exe:format(ffmpeg or 'ffmpeg')
+    end
+    vim.list_extend(args, { '--no-terminal', '--no-input-terminal', '--cache=no',
+      '--demuxer=rawaudio', '--demuxer-rawaudio-channels=stereo', '--demuxer-rawaudio-rate=48000',
+      '--demuxer-rawaudio-format=s16le' })
+    path = '-'
+  elseif network then
     vim.list_extend(args, { '--no-input-terminal', '--no-msg-color', '--msg-level=all=warn' })
+    if live then
+      vim.list_extend(args, { '--rebase-start-time=yes', '--cache-secs=4' })
+    end
     vim.list_extend(args, http.mpv(path, network))
     path = path.url
   else
@@ -315,6 +375,7 @@ function Audio.open(path, cfg, failure, solo, msg, network, tempo)
     pipe = uv.new_pipe(false),
     generation = 0,
     pending = '',
+    live = live,
     tempo = tempo,
     network = network,
     failure = failure,
@@ -327,7 +388,15 @@ function Audio.open(path, cfg, failure, solo, msg, network, tempo)
     self:close()
     return nil, msg.mpv_pipe_open
   end
-  if network then
+  local stdin
+  if rtmp then
+    stdin = feed_rtmp(self, rtmp, ffmpeg, env)
+    if not stdin then
+      uv.fs_close(fds[2])
+      self:close()
+      return nil, msg.mpv_unavailable
+    end
+  elseif network then
     self.log = uv.new_pipe(false)
     if not self.log then
       uv.fs_close(fds[2])
@@ -336,11 +405,12 @@ function Audio.open(path, cfg, failure, solo, msg, network, tempo)
     end
   end
   local ok, child = pcall(uv.spawn, cfg.mpv, {
-    args = args, env = env, stdio = { nil, self.log, nil, fds[2] },
+    args = args, env = env, stdio = { stdin, self.log, nil, fds[2] },
   }, function()
     close(self.proc)
     self:fail(msg.mpv_exit)
   end)
+  if stdin then uv.fs_close(stdin) end
   uv.fs_close(fds[2]) -- only the child keeps the other end as fd 3
   if not ok or not child then
     self:close()

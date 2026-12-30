@@ -80,7 +80,9 @@ assert(src.extract('中 [a](https://h/a(b)) and http://x', 10) == 'https://h/a(b
 assert(src.extract('中 https://h/one and https://h/two', 31) == 'https://h/two')
 assert(not src.extract('abc http://a', 1))
 assert(select(2, yt.parse({ entries = {} }, msg)) == msg.net_playlist)
-assert(select(2, yt.parse({ is_live = true }, msg)) == msg.net_live)
+assert(select(2, yt.parse({ live_status = 'is_upcoming' }, msg)) == msg.net_live)
+assert(yt.parse({ is_live = true, url = base .. '/live.m3u8' }, msg).live)
+assert(not yt.parse({ live_status = 'was_live', url = base .. '/movie.mp4' }, msg).live)
 assert(select(2, yt.parse({ url = 'file:///t' }, msg)) == msg.net_formats)
 local cat = assert(yt.parse({
   formats = {

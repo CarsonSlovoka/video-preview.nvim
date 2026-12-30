@@ -5,7 +5,13 @@ local PNG = require('video-preview.png')
 local http = require('video-preview.http')
 local M = {}
 
+---@class VideoPreview.ManifestTrack
+---@field index integer Video stream index for FFmpeg -map
+---@field height integer Source video height
+
 ---@class VideoPreview.MediaInfo
+---@field protocol? 'hls'|'dash'
+---@field tracks? VideoPreview.ManifestTrack[] One entry per usable manifest video stream
 ---@field video? boolean
 ---@field audio? boolean
 ---@field duration? number Seconds
@@ -43,6 +49,9 @@ function M.describe(info, language)
   local msg = i18n.get(language)
   local format = info.format or {}
   local media = { tags = M.tags(format.tags), duration = duration(format.duration) }
+  if format.format_name == 'hls' or format.format_name == 'dash' then
+    media.protocol, media.tracks = format.format_name, {}
+  end
   for _, stream in ipairs(info.streams or {}) do
     local flags = stream.disposition or {}
     if stream.codec_type == 'audio' and not media.audio then
@@ -67,9 +76,13 @@ function M.describe(info, language)
         if not media.cover or comment:lower():find('front', 1, true) then
           media.cover = stream.index
         end
-      elseif flags.timed_thumbnails ~= 1 and not media.video then
+      elseif flags.timed_thumbnails ~= 1 then
+        if not media.video then media.video_duration = duration(stream.duration) end
         media.video = true
-        media.video_duration = duration(stream.duration)
+        if media.tracks and type(stream.height) == 'number' and stream.height > 0
+            and type(stream.index) == 'number' and stream.index >= 0 then
+          table.insert(media.tracks, { index = stream.index, height = stream.height })
+        end
       end
     end
   end
@@ -90,8 +103,8 @@ function M.probe(path, cfg, callback)
   local input, url = http.input(path, cfg)
   local cmd = vim.list_extend({ cfg.ffprobe, '-v', 'error' }, input)
   vim.list_extend(cmd, { '-show_entries',
-    'stream=index,codec_type,codec_name,sample_rate,channels,duration:stream_disposition=attached_pic,timed_thumbnails'
-    .. ':stream_tags=title,artist,album,comment:format=duration:format_tags=title,artist,album',
+    'stream=index,codec_type,codec_name,sample_rate,channels,duration,height:stream_disposition=attached_pic,timed_thumbnails'
+    .. ':stream_tags=title,artist,album,comment:format=format_name,duration:format_tags=title,artist,album',
     '-of', 'json', url,
   })
   return run(cmd, type(path) == 'table' and cfg.network.timeout or 5000, function(bytes)

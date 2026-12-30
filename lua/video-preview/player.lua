@@ -75,13 +75,20 @@ function M.render(s, w, h, art)
   local state = s.ended and msg.audio_ended or s.paused and msg.audio_paused
       or (s.audio and s.audio.loaded) and msg.audio_playing or msg.audio_loading
   if s.net and s.net.state and not s.paused then state = msg['net_' .. s.net.state] end
-  state = state .. ('  %g×'):format(s.tempo.rate)
+  local live = s.net and s.net.live
+  if live then
+    state = msg.live_label .. '  ' .. state
+  else
+    state = state .. ('  %g×'):format(s.tempo.rate)
+  end
   local vol = s.muted and msg.muted or msg.volume:format(s.volume)
   local ratio = s.duration and math.min(1, math.max(0, s.pos / s.duration))
   local percent = ratio and ('   %d%%'):format(math.floor(100 * ratio)) or ''
-  local times = M.clock(s.pos) .. ' / ' .. M.clock(s.duration) .. percent
+  local times = live and M.clock(s.pos) or M.clock(s.pos) .. ' / ' .. M.clock(s.duration) .. percent
   local bottom = math.min(h, top + 6)
-  if h >= 3 then
+  if h >= 3 and live then
+    center(bottom - 2, msg.live_edge, 'Special')
+  elseif h >= 3 then
     local full, empty = '━', '─'
     if width(full) ~= 1 or width(empty) ~= 1 then full, empty = '=', '-' end
     local n = ratio and math.floor(available * ratio) or 0
@@ -91,7 +98,8 @@ function M.render(s, w, h, art)
   if h >= 2 then center(bottom - 1, times, 'NormalFloat') end
   center(bottom, state .. '    ' .. vol, s.paused and 'DiagnosticWarn' or 'DiagnosticOk')
   if bottom < h and w >= 28 then
-    local hints = keymaps.hints(s.maps, { { 'seek_to', msg.hint_seek }, { 'help', msg.shortcuts } }, '  ·  ')
+    local action = live and { 'restart', msg.live_edge } or { 'seek_to', msg.hint_seek }
+    local hints = keymaps.hints(s.maps, { action, { 'help', msg.shortcuts } }, '  ·  ')
     if hints ~= '' then center(bottom + 1, hints, 'Comment') end
   end
 end

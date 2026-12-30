@@ -106,6 +106,16 @@ local function help(s, actions)
   local section
   for _, action in ipairs(actions) do
     local key, desc, kind = action[1], action[2], action[3]
+    if s.net and s.net.live then
+      local name = action[4]
+      if name:match('^seek_') or name:match('^speed') or kind == 'sync' then
+        kind = 'unused'
+      elseif name == 'restart' then
+        desc = msg.live_edge
+      elseif name == 'toggle' then
+        desc = msg.live_toggle
+      end
+    end
     if kind == 'source' and s.kind == 'video' and s.net and s.net.resolved.catalog
         and s.net.resolved.video.height then
       kind = 'video'
@@ -163,7 +173,7 @@ function M.bind(s, video, target)
   local function add(name, desc, fn, kind)
     local action = s.maps[name]
     if not action then return end
-    actions[#actions + 1] = { action.label, desc, kind }
+    actions[#actions + 1] = { action.label, desc, kind, name }
     keymaps.bind(s.maps, target or b, name, fn, desc)
   end
   add('help', msg.key_help, function() help(s, actions) end)
@@ -205,7 +215,7 @@ function M.bind(s, video, target)
   add('quality_down', msg.key_quality_down, function() video.quality(-1, b) end, 'video')
   add('quality_up', msg.key_quality_up, function() video.quality(1, b) end, 'video')
   add('quality_reset', msg.key_quality_reset, function() video.quality(nil, b) end, 'video')
-  if s.net and s.net.route ~= 'direct' and not s.force_audio then
+  if s.net and not s.force_audio then
     add('source_quality', msg.key_source_quality, function() video.source_quality(nil, b) end, 'source')
   end
   add('alpha_down', msg.key_alpha_down:format(alpha), function() video.alpha(-alpha, b) end, 'video')

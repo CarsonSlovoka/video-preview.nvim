@@ -36,7 +36,7 @@ local function argument(path)
     :gsub('\\(.)', '%1'))
 end
 
-local function command(name, audio, solo, desc)
+local function command(name, audio, solo, desc, live)
   define(name, function(args)
     local mods = args.smods
     local display
@@ -48,15 +48,16 @@ local function command(name, audio, solo, desc)
       display = 'split'
     end
     require('video-preview').open(argument(args.fargs[1]), {
-      audio = audio, audio_only = solo, display = display,
+      audio = audio, audio_only = solo, display = display, live = live,
     })
-  end, { nargs = '?', complete = files, desc = desc })
+  end, { nargs = live and 1 or '?', complete = files, desc = desc })
 end
 
 command('VideoPreview', nil, false, 'cmd_open')
 command('VideoPreviewAudio', true, false, 'cmd_audio')
 command('VideoPreviewSilent', false, false, 'cmd_silent')
 command('AudioPreview', true, true, 'cmd_solo')
+command('VideoPreviewLive', true, false, 'cmd_live', true)
 
 local function complete(prefix)
   local matches = {}

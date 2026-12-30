@@ -15,6 +15,8 @@ local modes = { buffer = true, split = true, vsplit = true, tab = true, float = 
 local refresh, recover, load_network
 
 ---@class VideoPreview.OpenOptions
+---@field rtsp_transport? 'tcp'|'udp' Override RTSP transport for this player
+---@field live? boolean Override HTTP(S) detection. RTSP/RTMP always play live.
 ---@field speed? number Initial playback rate for this player
 ---@field language? string
 ---@field display? 'buffer'|'split'|'vsplit'|'tab'|'float'
@@ -33,7 +35,7 @@ local refresh, recover, load_network
 ---@field path string Local path or private original URL
 ---@field net? VideoPreview.Source Absent for files
 ---@field kind 'loading'|'video'|'audio'
----@field pos number Time in seconds, retained across reconnects
+---@field pos number Seconds, reset on each live join and retained on VOD reconnects
 ---@field duration? number
 ---@field serial integer Decoder generation
 ---@field audio? VideoPreview.Audio
@@ -136,6 +138,7 @@ end
 ---@field cover? boolean
 
 ---@class VideoPreview.NetworkOptions
+---@field rtsp_transport? 'tcp'|'udp'
 ---@field enabled? boolean
 ---@field timeout? integer Milliseconds
 ---@field cache? {enabled?:boolean, max_bytes?:integer}
@@ -514,11 +517,19 @@ local function track_progress(s)
       end
       if not s.audio or s.audio.closed then return end
       local a = s.audio
-      s.duration = s.duration or a.duration
+      if not (s.net and s.net.live) then s.duration = s.duration or a.duration end
       if not s.paused and a.ready then
         -- eof-reached may precede the end of buffered sound. With keep-open,
         -- mpv sets pause only after the output device drains.
         if a.eof and a.device_paused and a.running then
+          if s.net and s.net.live then
+            if s.net.realtime then return recover(s, s.msg.net_stream) end
+            if a.http_error then return a:fail(a.http_error) end
+            s.ended, s.paused = true, true
+            release(s)
+            view.status(s)
+            return
+          end
           if s.net and s.duration and s.pos + 2 < s.duration then return recover(s, s.msg.net_stream) end
           s.pos, s.paused, s.ended = s.duration or a.position or s.pos, true, true
           s.duration = s.duration or (s.pos > 0 and s.pos or nil)
@@ -545,6 +556,8 @@ local function play(s, at, paused, keep_audio, final)
     s.pos, s.paused = math.max(0, at), paused
     return
   end
+  local live = s.net and s.net.live
+  if live then at, final = 0, false end
   if s.net then
     s.net.since, s.net.last, s.net.progress = uv.hrtime(), nil, nil
     -- Network restarts may take seconds. Hold both clocks during the new seek.
@@ -567,7 +580,7 @@ local function play(s, at, paused, keep_audio, final)
         if s.net and s.audio and s.audio.stalled then s.audio:buffer(true, false) end
         local t = s.audio and s.audio:clock()
         -- Local playback can catch up without interrupting mpv.
-        if stamp and t and t - stamp > 1 and t < limit and
+        if not live and stamp and t and t - stamp > 1 and t < limit and
             (not s.resync or vim.uv.hrtime() - s.resync > 2e9) then
           s.resync = vim.uv.hrtime()
           play(s, t, false, true)
@@ -583,7 +596,7 @@ local function play(s, at, paused, keep_audio, final)
   end
   view.status(s)
   local opts = vim.tbl_extend('force', s.cfg, {
-    tempo = s.tempo, crop_zoom = math.max(100, s.zoom), viewbox = s.viewbox, alpha = s.alpha,
+    live = live, tempo = s.tempo, crop_zoom = math.max(100, s.zoom), viewbox = s.viewbox, alpha = s.alpha,
   })
   local video = s.path
   if s.net then
@@ -610,6 +623,13 @@ local function play(s, at, paused, keep_audio, final)
       end
       return recover(s, s.msg.net_stream)
     end
+    if live then
+      if s.net.realtime then return recover(s, s.msg.net_stream) end
+      s.ended, s.paused = true, true
+      release(s)
+      view.status(s)
+      return
+    end
     if problem or (frames == 0 and not s.frame) then
       close(s)
       warn(problem or s.msg.no_frames)
@@ -627,9 +647,40 @@ local function play(s, at, paused, keep_audio, final)
   end, clock)
 end
 
+-- A paused live player owns no active transport or accumulating backlog.
+-- Keep the last frame and reopen at the current edge on resume.
+---@param s VideoPreview.Player
+local function pause_live(s)
+  release(s)
+  s.paused, s.idle, s.net.state = true, false, nil
+  view.status(s)
+end
+
+---@param s VideoPreview.Player
+---@param refresh_url? boolean Re-extract the original URL on manual restart
+local function join_live(s, refresh_url)
+  local selected = s.net.resolved
+  if refresh_url then selected = nil end
+  release(s)
+  s.paused, s.auto_paused, s.idle, s.ended = false, false, false, false
+  s.layout = nil
+  s.pos, s.last, s.kind, s.net.attempts = 0, nil, 'loading', 0
+  load_network(s, selected)
+end
+
 local function transition(s)
   if s.kind == 'loading' then return end
   local policy = s.cfg.background[s.kind]
+  if s.net and s.net.live then
+    if s.hidden and policy == 'pause' and not s.paused then
+      s.auto_paused = true
+      return pause_live(s)
+    elseif not s.hidden and (s.auto_paused or (s.idle and not s.paused)) then
+      return join_live(s)
+    elseif s.paused then
+      return
+    end
+  end
   if s.hidden then
     if policy == 'pause' and not s.paused then
       s.auto_paused, s.paused = true, true
@@ -688,6 +739,11 @@ function M.toggle(buf)
   local s = resolve(buf)
   if not s then return end
   s.auto_paused = false
+  if s.net and s.net.live and s.net.resolved then
+    if s.paused or s.ended then join_live(s) else pause_live(s) end
+    if not s.closed then flash(s, s.paused and s.msg.pause or s.msg.live_edge) end
+    return
+  end
   advance(s)
   if s.ended then
     play(s, 0, false)
@@ -707,6 +763,7 @@ end
 function M.seek(delta, buf)
   local s = resolve(buf)
   if not s then return end
+  if s.net and s.net.live then return warn(s.msg.live_fixed) end
   advance(s)
   assert(type(delta) == 'number' and math.abs(delta) < math.huge, s.msg.invalid_seconds)
   play(s, s.pos + delta, s.paused)
@@ -736,6 +793,7 @@ end
 function M.speed(value, buf)
   local s = resolve(buf)
   if not s then return warn(i18n.get().no_player) end
+  if s.net and s.net.live then return warn(s.msg.live_fixed) end
   local cfg = s.cfg.speed
   if value == nil then
     return prompt(s, {
@@ -762,6 +820,7 @@ end
 function M.seek_to(value, buf)
   local s = resolve(buf)
   if not s then return warn(i18n.get().no_player) end
+  if s.net and s.net.live then return warn(s.msg.live_fixed) end
   if value == nil then
     return prompt(s, { prompt = s.msg.seek_prompt .. ' ' }, M.seek_to)
   end
@@ -777,6 +836,10 @@ end
 -- Keep the audio clock running. A hidden audio-only background session
 -- decodes the new image on return, even if it was paused on the last frame.
 local function refresh_video(s)
+  if s.net and s.net.live then
+    if not s.paused and not s.idle then join_live(s) end
+    return
+  end
   s.frame = nil
   if not s.idle then play(s, s.pos, s.paused, true, s.ended) end
 end
@@ -870,6 +933,7 @@ function M.restart(buf)
   local s = resolve(buf)
   if s then
     s.auto_paused = false
+    if s.net and s.net.live then return join_live(s, true) end
     play(s, 0, false)
     flash_time(s)
   end
@@ -900,6 +964,7 @@ end
 function M.offset(delta, buf)
   local s = resolve(buf)
   if not s or s.kind ~= 'video' or not s.audio then return end
+  if s.net and s.net.live then return warn(s.msg.live_fixed) end
   assert(delta == nil or (type(delta) == 'number' and delta % 1 == 0), s.msg.invalid_ms)
   s.delay = delta and math.max(-5000, math.min(5000, s.delay + delta)) or 0
   if not s.paused then play(s, s.pos, false) else view.status(s) end
@@ -966,6 +1031,8 @@ end
 
 ---@class VideoPreview.SourceStatus
 ---@field kind 'direct'|'site'|'auto'
+---@field live boolean Live edge mode, without a seekable timeline
+---@field protocol? string Transport or manifest type
 ---@field host string
 ---@field quality string Requested policy
 ---@field selected? string Actual height when known
@@ -978,6 +1045,7 @@ end
 ---@field request_size? integer Active FFmpeg HTTP range limit, in bytes
 
 ---@class VideoPreview.Status
+---@field live boolean Whether the current player follows a live source
 ---@field speed number Playback multiplier
 ---@field buf integer
 ---@field kind 'loading'|'video'|'audio'
@@ -1026,7 +1094,9 @@ function M.status(buf)
     local cat = result and result.catalog
     local stream = result and result.video
     remote = {
-      kind = cat and 'site' or result and 'direct' or net.route,
+      kind = net.route == 'site' and 'site' or result and 'direct' or net.route,
+      live = net.live,
+      protocol = result and result.protocol,
       host = net.label,
       quality = net.quality,
       state = net.state,
@@ -1042,6 +1112,7 @@ function M.status(buf)
   return {
     language = s.cfg.language,
     speed = s.tempo.rate,
+    live = s.net and s.net.live or false,
     mode = screen.mode(s),
     fullscreen = s.full ~= nil,
     show_info = screen.info(s),
@@ -1127,7 +1198,7 @@ local function begin(s, info)
   s.tags, s.details = info.tags or {}, info.details
   if s.net then
     for key, text in pairs(s.tags) do
-      if text:lower():find('https?://') then s.tags[key] = nil end
+      if text:find('%a+://') then s.tags[key] = nil end
     end
     s.name = s.tags.title or s.net.label
     s.net.state, s.net.since, s.net.progress = 'buffering', uv.hrtime(), nil
@@ -1157,8 +1228,18 @@ local function begin(s, info)
     s.duration = info.video_duration or info.duration
   end
   if solo then s.delay = 0 end
+  if s.net and s.net.live then
+    s.tempo:set(1)
+    s.pos, s.last, s.duration, s.delay, s.ended = 0, nil, nil, 0, false
+  end
   if s.hidden and s.cfg.background[s.kind] == 'pause' and not s.paused then
     s.auto_paused, s.paused = true, true
+  end
+  if s.net and s.net.live and s.paused then
+    s.net.state = nil
+    view.layout(s)
+    view.status(s)
+    return true
   end
   view.layout(s)
   if solo or s.sound then
@@ -1181,7 +1262,7 @@ local function begin(s, info)
         return recover(s, message, true)
       end
       audio_error(s, message)
-    end, solo, s.msg, s.net and s.cfg.network, s.tempo)
+    end, solo, s.msg, s.net and s.cfg.network, s.tempo, s.net and s.net.live, s.cfg.ffmpeg)
     if not s.audio then return audio_error(s, reason) end
   end
   play(s, s.pos, s.paused, false, s.ended)
@@ -1240,7 +1321,8 @@ load_network = function(s, selected)
     if s.closed then return end
     if not result then return recover(s, problem, false, permanent) end
     net.resolved = result
-    if result.catalog then net.route = 'site' end
+    net.live = result.live == true
+    if net.live_override ~= nil then net.live = net.live_override end
     local ok = pcall(begin, s, result.info)
     if not ok then
       close(s)
@@ -1433,7 +1515,7 @@ api.nvim_create_autocmd('VimLeavePre', {
   end,
 })
 
----@param path? string Filename or HTTP(S) URL
+---@param path? string Filename or HTTP(S), RTSP or RTMP URL
 ---@param opts? VideoPreview.OpenOptions
 ---@return boolean accepted Completion is asynchronous
 ---@return integer? buf
@@ -1462,6 +1544,12 @@ function M.open(path, opts)
     path = here and here.path or api.nvim_buf_get_name(0)
   end
   if path == '' then return warn(msg.need_path) end
+  if opts.rtsp_transport ~= nil then
+    if opts.rtsp_transport ~= 'tcp' and opts.rtsp_transport ~= 'udp' then
+      return warn(msg.invalid_value:format('rtsp_transport'))
+    end
+    cfg.network.rtsp_transport = opts.rtsp_transport
+  end
   local net, problem = source.new(path, opts, cfg.network, msg)
   if problem then return warn(problem) end
   if not net then

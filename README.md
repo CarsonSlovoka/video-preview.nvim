@@ -8,7 +8,7 @@
 
 **English** — Use `require('video-preview').setup({ language = 'en' })` to enable English. Run `:checkhealth video-preview` and open `:help video-preview@en` for setup, commands and controls.
 
-每部影片或音樂都有自己的 Neovim buffer。預設使用一般視窗，也可以選用浮窗，同時播放本機檔案與網路影音
+每部影片或音樂都有自己的 Neovim buffer。預設使用一般視窗，也可以選用浮窗，同時播放本機檔案、網路影音與[直播](#直播攝影機與自架串流)
 
 `:VideoPreview` 會根據實際的影音串流選擇介面，影片預設無聲，純音訊檔則直接播放聲音
 
@@ -61,7 +61,7 @@ require('video-preview').setup({ audio = { enabled = true } })
 - ffprobe 用於辨識影音串流、讀取標籤、取得長度和定位封面
 - FFmpeg 用於影片解碼與內嵌封面轉換
 - 顯示影片或封面需要 vim.ui.img 以及支援 Kitty Graphics Protocol 的終端機，例如 Ghostty 或 kitty
-- 文字音樂播放器不需要終端機支援圖片，沒有 FFmpeg 或 ffprobe 時可用 `:AudioPreview` 搭配 mpv 播放
+- 文字音樂播放器不需要終端機支援圖片。除 RTMP 音訊外，沒有 FFmpeg 或 ffprobe 時可用 `:AudioPreview` 搭配 mpv 播放
 
 在 macOS 上可以使用 Homebrew 安裝 FFmpeg 和 mpv，若只需要無聲預覽可省略 mpv
 
@@ -95,6 +95,52 @@ YouTube 解析使用 Node.js 22 以上和與 yt-dlp 相容的 `yt-dlp-ejs`。Nod
 
 可直接貼上含 `%20`、`&`、`#` 的網址，不加引號。URL 裡的空格請先編碼。本機路徑仍可 Tab 補全。省略來源時可重開目前播放器的原始來源
 
+### 直播、攝影機與自架串流
+
+可直接沿用原本的指令。要同時看畫面和聽聲音，先用 `:VideoPreviewAudio`。只有在來源無法自動辨識為直播時，才需要用 `:VideoPreviewLive` 強制開啟有聲直播模式。以下範例請換成有權存取的播放網址
+
+| 來源 | Neovim 範例 |
+| --- | --- |
+| YouTube 直播 | `:VideoPreviewAudio https://www.youtube.com/watch?v=VIDEO_ID` |
+| HLS 多畫質清單 | `:VideoPreviewAudio https://example.org/channel/master.m3u8` |
+| MPEG-DASH | `:VideoPreviewAudio https://example.org/channel/live.mpd` |
+| RTSP 攝影機，僅看畫面 | `:vertical VideoPreviewSilent rtsp://192.168.1.50:554/stream1` |
+| 本機 MediaMTX 的 RTSP | `:VideoPreviewAudio rtsp://127.0.0.1:8554/live/test` |
+| 本機 MediaMTX 的 RTMP | `:VideoPreviewLive rtmp://127.0.0.1:1935/live/test` |
+| 只聽直播音軌 | `:AudioPreview rtsp://127.0.0.1:8554/live/test` |
+
+RTSP 與 RTMP 固定以直播模式直連，無須 yt-dlp。請把 `live/test` 換成伺服器實際提供的播放路徑。請勿貼上推流金鑰，外掛也不接受 `user:password@host`。攝影機若需要登入，可在可信任的網路內透過已設定好驗證的中繼伺服器提供播放網址。請勿將無驗證的攝影機開放到公網
+
+- YouTube 依 yt-dlp 回報的直播狀態判斷。尚未開播會提示，已轉成回放的影片仍可使用一般播放控制
+- HLS 與 DASH 直連由 ffprobe 探測。清單未提供總長度時使用直播模式，有總長度時視為隨選影音。判斷有誤可傳入 `live = true` 或 `live = false`。停用 ffprobe 時，請為直連直播指定 `live = true`。強制直播模式只改變控制方式，無法把回放轉為直播
+- 直播資訊列顯示「直播」及本次加入後經過的時間。按 `Space` 停止接收並保留最後畫面，再按一次重新加入當下的串流。按 `r` 重新解析原始網址，按 `q` 停止。沒有錄影、時移或 DVR，直播固定 1 倍速，停用快轉、倒退、指定時間、變速和影音偏移。按 `?` 可查看適用按鍵
+- `S` 手動選擇來源提供的高度，沒有自動依頻寬切換畫質。切換串流、改變裁切範圍或解碼尺寸可能重新加入。預設隱藏影片會保留聲音，回到前景時重新開啟影音。異常中斷依 `network.reconnect` 重試，直播清單正常結束時會停止
+- 直播延遲取決於伺服器、分段、關鍵影格和播放器緩衝。有聲播放會分開讀取影音，攝影機或伺服器需允許兩條同時連線。若限制為一條，先試 `:VideoPreviewSilent` 或 `:AudioPreview`。RTMP 音訊由另一個 FFmpeg 程序解碼為 PCM，透過匿名通道送至 mpv，不建立暫存檔。這條路徑不使用 mpv 網路預讀
+- DASH 需要 FFmpeg、ffprobe 和有聲模式下的 mpv 支援該 MPD 及其分段。測試涵蓋靜態 MPD 與含 `SegmentTimeline` 的動態 MPD。部分沒有時間軸的動態 MPD 可能讓解碼器提前要求尚未發布的分段，導致 404 或開播逾時。若伺服器可調整，請使用含時間軸的 MPD 或改用同一來源的 HLS
+
+RTSP 預設使用 TCP。可以將 `network = { rtsp_transport = 'udp' }` 併入既有的 `setup()`，或僅為這次播放覆寫。以下為兩個獨立範例
+
+```lua
+local video = require('video-preview')
+video.open('rtsp://127.0.0.1:8554/live/test', {
+  audio = true, rtsp_transport = 'udp', display = 'vsplit',
+})
+
+-- 沒有副檔名且未正確標示長度的 HTTP 直播
+video.open('https://example.org/channel', {
+  source = 'direct', live = true, audio = true,
+})
+```
+
+播放時可執行 `:lua vim.print(require('video-preview').status().source)`，查看 `protocol`、`live`、`state` 和 `retries`。`status().live` 也可判斷是否直播，直播時 `duration` 為 nil。進一步說明見 `:help video-preview-live@zh` 或 `:help video-preview-live@en`
+
+若播放失敗，先執行 `:checkhealth video-preview`。也可在解壓後的專案根目錄用下列指令檢查。第一行只測影像，第二行會播放約 3 秒聲音，請先調低音量。直播會略過跳轉測試
+
+```sh
+nvim --clean -i NONE -l scripts/check-video.lua 'rtsp://127.0.0.1:8554/live/test' 0
+nvim --clean -i NONE -l scripts/check-video.lua 'rtmp://127.0.0.1:1935/live/test' 0 av
+```
+
 ### 長片的解析時間
 
 舊版將網站解析與串流讀取共用 15 秒逾時。現在 `network.ytdlp.timeout` 獨立控制整次網站解析，預設 60 秒。`network.timeout` 仍控制單次網路讀取、媒體探測及播放停滯。只有出現「網站解析逾時」才需要先調整前者。若解析仍需更久，可將以下設定併入既有的 `setup()`
@@ -109,7 +155,7 @@ yt-dlp 只輸出標題、時間、縮圖連結與播放所需的串流欄位，�
 
 ### 來源畫質與切換
 
-按 `S` 開啟 `vim.ui.select`，選擇最高、最低或網站提供的實際高度。選單的星號標示目前的設定，資訊列的 `720p` 等數字代表實際選取的來源。取消不變更播放。可在 `keymaps.source_quality` 改鍵，若先前已將 `S` 指派給其他動作，請改鍵或設為 `false`
+按 `S` 開啟 `vim.ui.select`，選擇最高、最低或網站、HLS、DASH 提供的實際高度。選單的星號標示目前的設定，資訊列的 `720p` 等數字代表實際選取的來源。取消不變更播放。可在 `keymaps.source_quality` 改鍵，若先前已將 `S` 指派給其他動作，請改鍵或設為 `false`
 
 | 控制 | 改變的項目 | 對網路的影響 |
 | --- | --- | --- |
@@ -119,7 +165,7 @@ yt-dlp 只輸出標題、時間、縮圖連結與播放所需的串流欄位，�
 
 預設 `720p` 會選不超過 720 的最高影片高度，若全部超過則選最低高度。也可填 `best`、`worst` 或 `1080p` 等正整數高度。同一高度先取 yt-dlp 排序較優先的版本，其他格式保留給 HTTP 403 時重試。直接檔案或無高度資訊的來源不提供畫質選單。純音訊優先取獨立音軌，網站僅提供合併串流時仍可能傳輸影像資料
 
-切換來源時保留播放位置、暫停狀態、音量和靜音設定，重新連線時會短暫等待。實際跳轉精度視伺服器 Range 支援、索引及關鍵影格而定。無法隨機讀取的來源可能可以從頭播放，但無法跳轉、恢復或切換
+切換隨選影音來源時盡量保留播放位置、暫停狀態、音量和靜音設定，重新連線時會短暫等待。實際跳轉精度視伺服器 Range 支援、索引及關鍵影格而定。無法隨機讀取的來源可能可以從頭播放，但無法跳轉、恢復或切換
 
 ```lua
 local video = require('video-preview')
@@ -144,7 +190,7 @@ local ok, buf = video.open('https://youtu.be/VIDEO_ID', {
 
 ### 游標與剪貼簿
 
-以下全域按鍵需自行加入設定。`open_under_cursor` 讀取游標所在的 HTTP(S) 網址，支援常見 Markdown 連結。`open_clipboard` 讀取 `+` 暫存器中的第一個 HTTP(S) 網址，需要可用的剪貼簿提供者。兩者接受與 `open` 相同的選項並回傳 `true, bufnr` 或 `false`。複雜標點或原始網址結尾包含標點時建議直接傳給 `open`
+以下全域按鍵需自行加入設定。`open_under_cursor` 讀取游標所在的 HTTP(S)、RTSP 或 RTMP 網址，支援常見 Markdown 連結。`open_clipboard` 讀取 `+` 暫存器中的第一個支援的網址，需要可用的剪貼簿提供者。兩者接受與 `open` 相同的選項並回傳 `true, bufnr` 或 `false`。複雜標點或原始網址結尾包含標點時建議直接傳給 `open`
 
 ```lua
 local video = require('video-preview')
@@ -165,6 +211,7 @@ end)
 | --- | --- | --- |
 | `enabled` | `true` | 設為 `false` 僅允許本機播放 |
 | `timeout` | 15000 | 單次讀取或探測工作的毫秒上限，也用於串流讀取和進度停滯偵測，範圍 100 至 600000 |
+| `rtsp_transport` | `'tcp'` | RTSP 媒體傳輸，可選 `'tcp'` 或 `'udp'`，可在 `open` 單次覆寫 |
 | `cache.enabled` | `true` | 啟用 mpv 網路預讀 |
 | `cache.max_bytes` | 33554432 | 每個 mpv 的前向封包快取設定，1 至 2147483647 位元組，預設 32 MiB。解碼器、PNG 與終端機另佔記憶體 |
 | `reconnect.enabled` | `true` | 在連線或串流失敗時重試 |
@@ -179,7 +226,7 @@ end)
 
 `open(url, { source = 'auto' })` 會直接把 YouTube 連結交給 yt-dlp，常見媒體副檔名則走直連。其他網址先用 ffprobe 探測，辨識失敗再交給 yt-dlp。停用 ffprobe 時，未知格式優先使用可用的 yt-dlp。若網站以類似檔名的網址回傳網頁，可指定 `source = 'site'`。無副檔名的直連可指定 `source = 'direct'`，略過網站解析
 
-`status(buf).source` 提供 `kind`、`host`、`quality`、`selected`、`choices`、`retries` 和 `state`。`state` 在解析、緩衝及重連期間分別為 `resolving`、`buffering`、`reconnecting`，其餘時間可為 nil。網路播放器的 `path` 為 nil。解析失敗或重試用盡時會顯示錯誤，音訊失敗仍依 `audio.fallback` 處理
+`status(buf).source` 提供 `kind`、`host`、`protocol`、`live`、`quality`、`selected`、`choices`、`retries` 和 `state`。`state` 在解析、緩衝及重連期間分別為 `resolving`、`buffering`、`reconnecting`，其餘時間可為 nil。網路播放器的 `path` 為 nil。解析失敗或重試用盡時會顯示錯誤，音訊失敗仍依 `audio.fallback` 處理
 
 網路影片會等影格和音訊就緒，遇到 mpv 緩衝會暫停影像時鐘，影像停滯時也會暫停聲音。除了下述影音格式切換，重試時網站來源重新解析原始網址，直連重用原始網址。若直連本身有時效，仍需換一個有效網址。按 `q` 可以取消等待、解析和播放
 
@@ -216,7 +263,7 @@ nvim --clean -i NONE -l scripts/check-video.lua 'https://www.youtube.com/watch?v
 - `status().source.request_size` 是影像每次請求的位元組上限，未啟用為 nil。診斷指令以 `-` 表示未啟用。`fallbacks` 是因 403 改試其他格式的累計次數，手動選畫質時歸零。`quality` 保留使用者偏好，`selected` 顯示實際高度。播放中可用 `:lua vim.print(require('video-preview').status().source)` 查看
 - 若 yt-dlp 或 FFmpeg 明確回報 HTTP 429，外掛會停止該次自動重試。請稍後再試。若網站要求登入或拒絕所有可用串流，分段讀取和換格式仍可能失敗
 
-本階段適用於公開單片隨選影音。支援 yt-dlp 能解析並提供可由 FFmpeg 或 mpv 直接讀取的 HTTP(S) 音軌、影片或原生 HLS 版本。部分網站需要登入、特殊分段下載、地域授權或工具更新。未提供直播控制、播放清單、登入及 DRM 支援。解析資料上限為 16 MiB
+網站來源限單一公開影片、音訊或直播。yt-dlp 需提供可直接讀取的 HTTP(S) 媒體、原生 HLS 或可由 ffprobe 探測的 DASH 清單。若只提供片段列表且沒有可用 MPD，外掛不會自行下載或合併分段。不支援網站播放清單、登入及 DRM。解析資料上限為 16 MiB
 
 ### 記憶體與隱私
 
@@ -316,13 +363,14 @@ ZIP 已附 `doc/tags` 和 `doc/tags-zh`，解壓安裝後重新啟動 Neovim 即
 | Kitty 圖形協定 | 設定 `check_terminal = false` 或在無 UI 環境執行時會略過探測，請在實際播放的終端機確認 |
 | ffprobe | 缺少時無法自動辨識純音訊，請用 `:AudioPreview`。若設定 `ffprobe = false`，只會顯示停用訊息 |
 | mpv、`vim.uv.socketpair` | 音訊播放需要 mpv 0.40 以上及 Unix socket。若只看無聲影片，可忽略音訊警告 |
-| 網路播放 | 檢查 HTTP(S)、TLS、yt-dlp、Node.js 與可辨識的 EJS 版本，不連線測試網站 |
+| 網路播放 | 檢查 HTTP(S)、TLS、HLS、DASH、RTSP、RTMP、yt-dlp、Node.js 與可辨識的 EJS 版本，不連線測試網站 |
 
 ## 播放指令
 
 - `:VideoPreview`　自動判斷媒體類型，純音訊直接播放，影片依照 audio.enabled 設定
 - `:AudioPreview`　指定音樂播放器，即使檔案包含影片也只播放聲音
 - `:VideoPreviewAudio`　單次開啟聲音，不改變預設值
+- `:VideoPreviewLive {URL}`　強制開啟有聲直播，適合無法自動辨識的網址
 - `:VideoPreviewSilent`　單次強制無聲，不啟動 mpv，遇到純音訊檔會提示改用 AudioPreview
 - `:VideoPreviewMode normal`、`:VideoPreviewMode clean`、`:VideoPreviewMode fullscreen`　指定目前或最近使用的影片顯示模式，支援 Tab 補全
 - `:VideoPreviewFullscreen [buffer 編號]`　切換全螢幕
@@ -727,7 +775,7 @@ end
 | `=` | 顯示完整畫面並置中 | 一律回到 100% |
 | `J`、`K` | 降低、提高一級 FFmpeg 輸出解析度 | 最高 7680×4320 |
 | `R` | 還原開啟時的輸出尺寸上限 | 640×360 |
-| `S` | 選擇網站提供的來源畫質 | 720p 上限 |
+| `S` | 選擇網站、HLS 或 DASH 提供的來源畫質 | 720p 上限 |
 | `a`、`A` | 降低、提高影片不透明度 | 0% 至 100%，每次 10 個百分點 |
 | `0`（數字零） | 還原開啟時的不透明度 | 100% |
 
@@ -835,6 +883,7 @@ require('video-preview').setup({
   network = {
     enabled = true,
     timeout = 15000,
+    rtsp_transport = 'tcp',
     cache = { enabled = true, max_bytes = 33554432 },
     reconnect = { enabled = true, attempts = 3, delay = 1000 },
     ytdlp = {
@@ -1139,9 +1188,9 @@ Neovim 透過 vim.uv.socketpair 建立匿名雙向通道，將其中一端交給
 
 前景播放時等第一張影格和 mpv 都完成定位後開始播放，以音訊時間 audio-pts 校正畫面，兩次回報之間用單調時鐘估算進度
 
-畫面超前時等待，落後時略過過期影格，若落後超過一秒則嘗試將 FFmpeg 重新定位到聲音進度
+畫面超前時等待，落後時略過過期影格，隨選影片若落後超過一秒則嘗試將 FFmpeg 重新定位到聲音進度
 
-暫停時停止 FFmpeg 並暫停 mpv，繼續時依畫面位置和聲音偏移重新定位，若音軌先結束則繼續顯示影片
+隨選影片暫停時停止 FFmpeg 並暫停 mpv，繼續時依畫面位置和聲音偏移重新定位，若音軌先結束則繼續顯示影片
 
 插件不建立影片副本、暫存 PNG、音訊檔、磁碟影音快取或預覽緩衝區的交換檔，並從子程序環境移除 FFREPORT
 
@@ -1196,7 +1245,12 @@ vim.ui.img 仍是實驗性 API，升級 Neovim 後可用 `:help vim.ui.img` 查�
 
 ```sh
 python3 tests/network.py
+python3 tests/live.py
+# 選用，需在 PATH 提供 MediaMTX，測試版本為 1.23.0
+python3 tests/relay.py
 ```
+
+`tests/live.py` 用記憶體 HTTP 伺服器測試多畫質 HLS、動態及靜態 DASH、暫停與重連，並模擬 yt-dlp 回傳直播與預告資料。`tests/relay.py` 在本機啟動 MediaMTX 與 FFmpeg 測試訊號，驗證 RTSP 的 TCP、UDP、RTMP、純音訊、無聲播放、程序中斷後的重連與清理。兩者都不需要外部直播網址
 
 測試在記憶體中產生影音，僅監聽 `127.0.0.1` 的隨機連接埠，使用 mpv 的空音訊輸出並攔截終端機傳輸。涵蓋 HTTP 直連、403 備選影音格式、獨立與合併音軌、429 停止重試、分段讀取或舊版相容性、26 分 32 秒長片跳轉、音軌與縮圖、倍速、畫質切換、緩衝、重試、逾時與資源清理。分離音軌和多畫質由測試解析器提供。若已安裝 yt-dlp，另以實際解析器開啟本機 HTML5 網頁。此測試不會連往 YouTube，也不驗證實體喇叭或終端機顯示
 

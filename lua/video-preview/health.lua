@@ -95,6 +95,21 @@ local function check_network(cfg, msg)
       else
         health.warn(msg.health_protocol:format(exe))
       end
+      if protocols:match('%srtmp%s') then
+        health.ok(exe .. ' (RTMP)')
+      else
+        health.warn(exe .. ' (RTMP)')
+      end
+      local formats = inspect({ exe, '-hide_banner', '-demuxers' })
+      if formats then
+        for _, name in ipairs({ 'hls', 'dash', 'rtsp' }) do
+          if formats:match('%s' .. name .. '%s') then
+            health.ok(exe .. ' (' .. name:upper() .. ')')
+          else
+            health.warn(msg.health_demux:format(name:upper(), exe))
+          end
+        end
+      end
     end
   end
   if not net.ytdlp.enabled then return health.info(msg.health_direct) end

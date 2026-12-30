@@ -5,6 +5,11 @@ local video = require('video-preview')
 local img = vim.ui.img
 local probe_count, mpv_version = 0, '0.40.0'
 local paths = { ffmpeg = '/custom path/ffmpeg', ffprobe = '/custom path/ffprobe', mpv = '/custom path/mpv' }
+local executable = vim.fn.executable
+vim.fn.executable = function(name)
+  if vim.tbl_contains(paths, name) then return 1 end
+  return executable(name)
+end
 local exepath = vim.fn.exepath
 vim.fn.exepath = function(exe)
   if vim.tbl_contains(paths, exe) then return exe end
@@ -26,6 +31,11 @@ vim.system = function(cmd, opts, ...)
   if not vim.tbl_contains(paths, cmd[1]) then return system(cmd, opts, ...) end
   assert(opts.clear_env and opts.env.FFREPORT == nil)
   local name = vim.fs.basename(cmd[1])
+  if cmd[#cmd] == '-protocols' or cmd[#cmd] == '-demuxers' then
+    local out = cmd[#cmd] == '-protocols' and 'Input: http https tls rtmp tcp'
+        or ' D hls Apple HLS\n D rtsp RTSP input\n D dash Dynamic Adaptive Streaming over HTTP'
+    return { wait = function() return { code = 0, stdout = out } end }
+  end
   local audio = name == 'mpv'
   assert(cmd[#cmd] == (audio and '--version' or '-version'))
   local line = audio and 'mpv ' .. mpv_version or name .. ' version 7.1'
@@ -53,6 +63,11 @@ video.setup({ ffmpeg = paths.ffmpeg, ffprobe = paths.ffprobe, audio = { mpv = pa
 local has = check()
 has('ffmpeg 7.1（' .. paths.ffmpeg .. '）')
 has('ffprobe 7.1')
+for _, exe in ipairs({ paths.ffmpeg, paths.ffprobe }) do
+  for _, format in ipairs({ 'HLS', 'DASH', 'RTSP', 'RTMP' }) do
+    has(exe .. ' (' .. format .. ')')
+  end
+end
 has('mpv 0.40.0')
 has('yt-dlp 2026.01.01')
 has('Node.js v24.0.0')

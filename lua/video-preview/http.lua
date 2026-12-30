@@ -2,30 +2,49 @@
 -- Local filenames remain strings. A remote URL must never take the file path.
 local M = {}
 -- An HTTPS tunnel through a configured HTTP proxy uses FFmpeg's internal
--- httpproxy protocol. The public input and extractor URLs remain HTTP(S) only.
-local function allowed_protocols()
+-- httpproxy protocol. A manifest or extractor cannot opt into RTSP/RTMP.
+local function allowed_protocols(scheme, network)
+  if scheme == 'rtsp' then
+    return network.rtsp_transport == 'udp' and 'rtsp,tcp,rtp,udp' or 'rtsp,tcp'
+  end
+  if scheme == 'rtmp' then return 'rtmp,tcp' end
   local proxy = vim.env.http_proxy or vim.env.https_proxy or vim.env.HTTP_PROXY or vim.env.HTTPS_PROXY
   return proxy and proxy ~= '' and 'http,https,tcp,tls,httpproxy' or 'http,https,tcp,tls'
 end
 
 ---@class VideoPreview.Stream
+---@field realtime? 'rtsp'|'rtmp' Only for direct inputs
 ---@field url string Original or signed URL, private to one player
 ---@field headers table<string,string> Filtered request headers
+---@field index? integer Absolute ffprobe video stream index in a multi-variant manifest
 ---@field height? integer
 ---@field fps? number
 ---@field chunk_size? integer Bounded HTTP read size suggested by the extractor
 ---@field language? string Language tag reported by yt-dlp
 ---@field codec? string Audio codec, for selecting a different encoding
 ---@field curl_ranges? boolean mpv supports its own curl range option
+---@field dash? boolean MPEG-DASH manifest
 ---@field hls? boolean Native HLS playlist, not a byte-addressable media file
 ---@field combined? boolean True if this variant may also contain audio
 
+---Only direct user inputs may request a camera or relay stream.
 ---@param value any
+---@param direct? boolean
 ---@return boolean
-function M.valid(value)
+function M.valid(value, direct)
   if type(value) ~= 'string' or #value > 32768 or value:find('[%c%s\\]') then return false end
-  local host = value:lower():match('^https?://([^/?#]+)')
-  return host ~= nil and not host:find('@', 1, true) and host:match('^[^:]+') ~= nil
+  local scheme, host = value:lower():match('^(%a+)://([^/?#]+)')
+  if not host or host:find('@', 1, true) or host:sub(1, 1) == ':' then return false end
+  return scheme == 'http' or scheme == 'https' or
+      (direct == true and (scheme == 'rtsp' or scheme == 'rtmp'))
+end
+
+---@param url string Validated, lowercase protocol
+---@return VideoPreview.Stream
+function M.direct(url)
+  if M.valid(url) then return M.stream(url) end
+  assert(M.valid(url, true))
+  return { url = url, headers = {}, realtime = url:match('^(%a+):') }
 end
 
 local allowed = {
@@ -53,7 +72,8 @@ function M.stream(url, ...)
       end
     end
   end
-  return { url = url, headers = headers }
+  local path = url:match('^[^?#]+'):lower()
+  return { url = url, headers = headers, dash = path:match('%.mpd$') ~= nil, hls = path:match('%.m3u8$') ~= nil }
 end
 
 ---@param input string|VideoPreview.Stream
@@ -62,8 +82,20 @@ end
 ---@return string path
 function M.input(input, cfg)
   if type(input) == 'string' then return { '-protocol_whitelist', 'file' }, input end
-  assert(M.valid(input.url))
-  local args = { '-protocol_whitelist', allowed_protocols(), '-rw_timeout', tostring(cfg.network.timeout * 1000) }
+  assert(M.valid(input.url, input.realtime ~= nil))
+  local args = { '-protocol_whitelist', allowed_protocols(input.realtime, cfg.network) }
+  local timeout = tostring(cfg.network.timeout * 1000)
+  if input.realtime == 'rtsp' then
+    vim.list_extend(args, { '-rtsp_transport', cfg.network.rtsp_transport, '-timeout', timeout })
+  else
+    -- RTMP's -timeout flag would put FFmpeg into listen mode.
+    vim.list_extend(args, { '-rw_timeout', timeout })
+  end
+  if input.realtime then
+    if input.realtime == 'rtmp' then vim.list_extend(args, { '-rtmp_live', 'live' }) end
+    vim.list_extend(args, { '-analyzeduration', '1000000', '-probesize', '1048576' })
+    return args, input.url
+  end
   if input.url:lower():match('^https:') then
     vim.list_extend(args, { '-tls_verify', '1' })
     local ca = vim.env.SSL_CERT_FILE
@@ -81,16 +113,28 @@ end
 ---@param network VideoPreview.Network
 ---@return string[]
 function M.mpv(stream, network)
-  assert(M.valid(stream.url))
-  local protocols = allowed_protocols()
+  assert(M.valid(stream.url, stream.realtime ~= nil))
+  local protocols = allowed_protocols(stream.realtime, network)
   local args = {
-    '--access-references=no', '--demuxer=lavf', '--tls-verify=yes',
+    (stream.hls or stream.dash or stream.realtime == 'rtsp') and '--access-references=yes'
+    or '--access-references=no',
+    '--demuxer=lavf', '--tls-verify=yes',
     '--demuxer-lavf-o=protocol_whitelist=%' .. #protocols .. '%' .. protocols,
     '--network-timeout=' .. (('%.3f'):format(network.timeout / 1000):gsub(',', '.')),
     '--cache=' .. (network.cache.enabled and 'yes' or 'no'),
     '--demuxer-max-bytes=' .. network.cache.max_bytes, '--demuxer-max-back-bytes=0',
     '--cache-pause=yes',
   }
+  if stream.realtime then
+    if stream.realtime == 'rtsp' then
+      args[#args + 1] = '--rtsp-transport=' .. network.rtsp_transport
+      args[#args + 1] = '--demuxer-lavf-format=rtsp'
+    end
+    return vim.list_extend(args, { '--demuxer-lavf-analyzeduration=1', '--demuxer-lavf-probesize=1048576' })
+  end
+  if stream.hls or stream.dash then
+    args[#args + 1] = '--demuxer-lavf-format=' .. (stream.hls and 'hls' or 'dash')
+  end
   if stream.chunk_size then
     -- mpv can link a different libavformat from the ffmpeg executable.
     -- Pass stream options, not demuxer options. Older libraries ignore

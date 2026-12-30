@@ -153,8 +153,12 @@ function M.status(s)
   local msg = s.msg
   local state = s.kind == 'loading' and msg.loading or s.ended and msg.ended or s.paused and msg.pause or msg.play
   if s.net and s.net.state then state = msg['net_' .. s.net.state] end
-  local text = ('%s  %s / %s'):format(state, player.clock(s.pos), player.clock(s.duration))
-  text = text .. ('  %g×'):format(s.tempo.rate)
+  local text
+  if s.net and s.net.live then
+    text = ('%s  %s  %s'):format(msg.live_label, state, player.clock(s.pos))
+  else
+    text = ('%s  %s / %s  %g×'):format(state, player.clock(s.pos), player.clock(s.duration), s.tempo.rate)
+  end
   if s.kind == 'video' then
     local input = s.net and s.net.resolved.video
     if input and input.height then text = text .. ('  %dp'):format(input.height) end
@@ -165,7 +169,8 @@ function M.status(s)
   end
   if s.audio then
     local sound = s.muted and msg.muted or msg.volume:format(s.volume)
-    text = text .. ('  %s  %+d ms'):format(sound, s.delay)
+    text = text .. '  ' .. sound
+    if not (s.net and s.net.live) then text = text .. ('  %+d ms'):format(s.delay) end
   elseif s.audio_error then
     text = text .. '  ' .. msg.silent_error:format(s.audio_error)
   end

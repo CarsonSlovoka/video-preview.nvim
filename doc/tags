@@ -4,6 +4,7 @@
 :VideoPreviewFullscreen	video-preview.txt	/*:VideoPreviewFullscreen*
 :VideoPreviewHide	video-preview.txt	/*:VideoPreviewHide*
 :VideoPreviewInfo	video-preview.txt	/*:VideoPreviewInfo*
+:VideoPreviewLive	video-preview.txt	/*:VideoPreviewLive*
 :VideoPreviewMode	video-preview.txt	/*:VideoPreviewMode*
 :VideoPreviewSeek	video-preview.txt	/*:VideoPreviewSeek*
 :VideoPreviewShow	video-preview.txt	/*:VideoPreviewShow*
@@ -24,6 +25,7 @@ video-preview-i18n	video-preview.txt	/*video-preview-i18n*
 video-preview-keymaps	video-preview.txt	/*video-preview-keymaps*
 video-preview-language	video-preview.txt	/*video-preview-language*
 video-preview-lifecycle	video-preview.txt	/*video-preview-lifecycle*
+video-preview-live	video-preview.txt	/*video-preview-live*
 video-preview-lua	video-preview.txt	/*video-preview-lua*
 video-preview-modes	video-preview.txt	/*video-preview-modes*
 video-preview-network	video-preview.txt	/*video-preview-network*

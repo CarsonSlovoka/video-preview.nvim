@@ -36,7 +36,7 @@
 ==============================================================================
 2. 播放與控制指令                                     *video-preview-commands*
 
-開啟指令接受 HTTP(S) 網址或本機路徑。省略時使用當前檔案或目前
+接受 HTTP(S)、RTSP、RTMP 或本機路徑。省略選填路徑時使用當前檔案或
 播放器的來源檔案。路徑含空格時，在空格前加反斜線。可在指令前加上
 :horizontal、:vertical 或 :tab，單次指定視窗類型
 
@@ -46,6 +46,9 @@
 
 :VideoPreviewAudio [file]                                 *:VideoPreviewAudio*
     單次開啟有聲影片。聲音無法播放時的行為請見 |video-preview-audio|
+
+:VideoPreviewLive {URL}                                    *:VideoPreviewLive*
+    指定網址，強制以有聲直播模式開啟。詳見 |video-preview-live|
 
 :VideoPreviewSilent [file]                               *:VideoPreviewSilent*
     不啟動 mpv，只播放影像。純音訊檔請用 |:AudioPreview|
@@ -173,7 +176,7 @@ mapleader 和 maplocalleader。重複指定的按鍵會回報錯誤。若短按�
       ffmpeg = 'ffmpeg', ffprobe = 'ffprobe',
       speed = { min = 0.25, max = 4, initial = 1, step = 0.25 },
       network = {
-        enabled = true, timeout = 15000,
+        enabled = true, timeout = 15000, rtsp_transport = 'tcp',
         cache = { enabled = true, max_bytes = 33554432 },
         reconnect = { enabled = true, attempts = 3, delay = 1000 },
         ytdlp = {
@@ -297,7 +300,8 @@ lifecycle 為 'window' 時，關閉最後一個顯示播放器的視窗會停止
 <
 open(path, opts) 接受請求後回傳 true 與 buffer 編號，立即失敗時回傳
 false。媒體辨識與解碼是非同步的。可指定 audio、audio_only、display、
-mode、fullscreen、language、source 和 quality。mode 優先於 fullscreen
+mode、fullscreen、language、speed、source、quality、live 和
+rtsp_transport。mode 優先於 fullscreen。詳見 |video-preview-live|
 控制特定媒體時請先確認 kind 或 audio.ready。詳見 |video-preview-network|
 
   toggle(buf)                  暫停或繼續
@@ -356,7 +360,7 @@ kind 等程式判斷用的代號維持不變
 ==============================================================================
 11. 網路影音與來源畫質                               *video-preview-network*
 
-四個開啟指令都接受 HTTP(S) 網址。以下範例請換成可播放的單片連結 >vim
+直播請見 |video-preview-live|。範例請換成可播放的單片連結 >vim
     :vertical VideoPreviewAudio https://youtu.be/VIDEO_ID
     :AudioPreview https://www.youtube.com/watch?v=VIDEO_ID
     :VideoPreviewSilent https://example.org/movie.mp4
@@ -376,6 +380,7 @@ YouTube 與 Shorts 請使用 Node.js 22 以上和相容的 yt-dlp-ejs。插件
 
   enabled              設為 false 停用網路播放
   timeout              探測、讀取與停滯逾時，100 至 600000 毫秒
+  rtsp_transport       RTSP 傳輸方式，預設 tcp，可設為 udp
   cache.enabled        啟用 mpv 記憶體預讀
   cache.max_bytes      mpv 前向封包快取，1 至 2147483647 位元組
   reconnect.enabled    連線失敗時重試
@@ -388,13 +393,57 @@ YouTube 與 Shorts 請使用 Node.js 22 以上和相容的 yt-dlp-ejs。插件
   ytdlp.playlist       只接受 false，限單片
   ytdlp.quality        來源畫質偏好，預設 720p
 
+直播與分段串流                                            *video-preview-live*
+
+沿用原本的指令可自動判斷直播。需要強制使用直播操作並開啟聲音時，
+請用 |:VideoPreviewLive|。範例中的網址請換成自己的播放來源 >vim
+    :VideoPreviewAudio https://www.youtube.com/watch?v=VIDEO_ID
+    :VideoPreviewAudio https://example.org/channel/master.m3u8
+    :AudioPreview https://example.org/channel/live.mpd
+    :VideoPreviewSilent rtsp://127.0.0.1:8554/live/test
+    :VideoPreviewLive rtmp://127.0.0.1:1935/live/test
+<
+
+YouTube 需要 yt-dlp 提供可直接讀取的公開串流。尚未開播會提示，
+已轉成回放的影片可當作隨選影音播放。直連 HLS 和 DASH 由 ffprobe
+判斷格式與畫質，未提供總長度的清單視為直播。若 HTTP(S) 判斷有誤，
+可在 open() 傳入 live = true 或 false。停用探測時，直連直播請指定
+live = true。強制直播模式只改變操作方式，無法把回放變成直播 >lua
+    local video = require('video-preview')
+    video.open('rtsp://127.0.0.1:8554/live/test', {
+      audio = true, rtsp_transport = 'udp',
+    })
+    video.open('https://example.org/channel', {
+      source = 'direct', live = true, audio = true,
+    })
+<
+
+RTSP 與 RTMP 固定直連並使用直播模式。請使用可信任的播放網址，
+不接受含帳號密碼的網址，也請勿貼上推流金鑰。RTSP 預設 tcp，
+可在 network.rtsp_transport 或單次 open() 設為 udp。影音同步播放
+可能需要兩條連線。設備只允許單一連線時可用 |:VideoPreviewSilent|
+RTMP 音訊另由 FFmpeg 解碼，透過匿名通道把 PCM 送至 mpv，全程
+不建立影音暫存檔。此時 |:AudioPreview| 也需要 FFmpeg
+
+按 Space 暫停並斷線，畫面保留。再按一次重新加入直播。按 r 會
+重新解析原始網址。不錄影或保留時移內容。直播固定 1 倍速，停用
+跳轉、變速與影音偏移。按 ? 查看適用按鍵。按 S 手動切換可用畫質
+改變來源或裁切區域可能重新連線。預設隱藏影片時繼續播放聲音，
+回到前景再重新加入影音。異常中斷依 network.reconnect 設定重試，
+清單正常結束時可停止。直播延遲與開始分段取決於來源及解碼工具
+動態 DASH 須有工具能讀取的 MPD 與可用分段，僅有片段列表無法播放
+
+status().live 和 status().source.live 表示直播模式。直播的 duration
+為 nil，position 是本次加入後經過的秒數。解析後 source.protocol
+為 http、hls、dash、rtsp 或 rtmp。終端機診斷腳本會略過直播跳轉測試
+
                                       *video-preview.source_quality()*
 按 S 或呼叫 source_quality(nil, buf) 使用 vim.ui.select 選擇畫質。
 可在 keymaps.source_quality 改鍵或設為 false。best 取最高，worst
 取最低。720p 等高度優先取不超過上限的最高版本，若全部超過則選
 最低。相同高度採用解析器偏好的版本。選單星號顯示目前的設定
 
-直接檔案與沒有高度的來源不提供畫質選單。切換時盡量保留時間、
+直接檔案與沒有高度的來源不提供畫質選單。切換時盡量保留回放位置、
 暫停、音量與靜音。J、K、R 只控制輸出尺寸。例 >lua
     local video = require('video-preview')
     local ok, buf = video.open('https://youtu.be/VIDEO_ID', {
@@ -411,7 +460,7 @@ direct 略過網站解析，或指定 site 強制解析網頁。quality 只覆�
 
           *video-preview.open_under_cursor()* *video-preview.open_clipboard()*
 以下函式接受與 open 相同的選項，成功受理後回傳 true 與 buffer
-編號。前者讀取游標下的連結，後者使用 + 暫存器中第一個 HTTP(S)
+編號。前者讀取游標下的連結，後者使用 + 暫存器中第一個可用
 網址，需要可用的剪貼簿提供者。插件不會預設綁定全域按鍵 >lua
     local video = require('video-preview')
     vim.keymap.set('n', '<leader>vp', function()
@@ -461,8 +510,8 @@ source.request_size 為每次請求的位元組上限，未啟用為 nil
 限制與隱私 ~
 緩衝時暫停另一側影音。除了換格式，重試會重新開啟原始網址。
 跳轉及恢復需伺服器與格式支援。直連過期時仍需取得新網址。
-僅支援工具可讀的公開單片 HTTP(S) 隨選串流。無直播控制、登入、
-播放清單或 DRM 支援。解析資料上限為 16 MiB
+每次開啟單一來源，不支援登入、網站播放清單或 DRM。
+解析資料上限為 16 MiB
 
 影音、縮圖與 JSON 使用記憶體及管線。插件停用磁碟影音快取、
 yt-dlp 設定與瀏覽器 Cookie。第三方程式、自解壓封裝、系統或
@@ -478,6 +527,7 @@ network.timeout 控制單次網路讀取、探測及停滯偵測。播放資訊�
 12. 播放倍速                                            *video-preview-speed*
                                                      *video-preview.speed()*
 
+直播固定 1 倍速，詳見 |video-preview-live|
 按小寫 s 輸入倍速，或使用 |:VideoPreviewSpeed|。可輸入 1.37、1.37x
 等數值，取消或留空維持原速。大寫 S 用於切換來源畫質。例 >vim
     :VideoPreviewSpeed 1.5

@@ -10,6 +10,7 @@ function M.args(path, cfg, position, single)
   local scale = ('scale=%d:%d:force_original_aspect_ratio=decrease:flags=bilinear,setsar=1')
       :format(cfg.width, cfg.height)
   local filters = {}
+  if cfg.live then filters[#filters + 1] = 'setpts=PTS-STARTPTS' end
   if not single then filters[#filters + 1] = ('fps=%d:start_time=0:eof_action=pass'):format(cfg.fps) end
   -- Crop the source first so zoom never allocates an oversized destination.
   local zoom = cfg.crop_zoom or 100
@@ -35,12 +36,13 @@ function M.args(path, cfg, position, single)
     local bytes = tostring(cfg.request_size)
     vim.list_extend(a, { '-request_size', bytes, '-short_seek_size', bytes })
   end
-  if position > 0 or type(path) == 'string' then
+  if not cfg.live and (position > 0 or type(path) == 'string') then
     vim.list_extend(a, { '-ss', (('%.6f'):format(position):gsub(',', '.')) })
   end
   vim.list_extend(a, {
     '-threads', '2', '-i', url,
-    '-map', '0:V:0', '-an', '-sn', '-dn', '-filter_threads', '1', '-vf', table.concat(filters, ','),
+    '-map', type(path) == 'table' and path.index and ('0:' .. path.index) or '0:V:0',
+    '-an', '-sn', '-dn', '-filter_threads', '1', '-vf', table.concat(filters, ','),
     '-c:v', 'png', '-threads', '1', '-pix_fmt', fmt, '-compression_level', '2',
   })
   if single then vim.list_extend(a, { '-frames:v', '1' }) end

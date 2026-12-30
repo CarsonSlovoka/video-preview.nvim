@@ -2,7 +2,7 @@
 -- nvim --clean -i NONE -l scripts/check-video.lua URL [seek-seconds] [av|audio]
 local url, mode = arg[1], arg[3] or 'video'
 local target = tonumber(arg[2] or '0')
-if not url or not url:lower():match('^https?://') or not target or target < 0 or target >= math.huge
+if not url or not url:lower():match('^%a+://') or not target or target < 0 or target >= math.huge
     or (mode ~= 'video' and mode ~= 'av' and mode ~= 'audio') then
   print('Usage: nvim --clean -i NONE -l scripts/check-video.lua URL [seek-seconds] [av|audio]')
   vim.cmd('cquit 2')
@@ -26,6 +26,7 @@ local function check(position)
     local report = ('state=%s selected=%s request_size=%s fallbacks=%d retries=%d'):format(
       src.state or (state.position > position and 'playing' or 'opening'), src.selected or '-',
       src.request_size or '-', src.fallbacks, src.retries)
+    if src.protocol then report = report .. ' protocol=' .. src.protocol .. ' live=' .. tostring(state.live) end
     if sound then
       report = report .. (' audio_ready=%s audio_request_size=%s audio_fallbacks=%d'):format(
         tostring(audio.ready), src.audio_request_size or '-', src.audio_fallbacks)
@@ -63,7 +64,9 @@ end
 ok = ok and check(0)
 if ok and target > 0 then
   local duration = video.status(buf).duration
-  if duration and target + (sound and 2.8 or 0) >= duration then
+  if video.status(buf).live then
+    print('SKIP  直播不使用跳轉測試')
+  elseif duration and target + (sound and 2.8 or 0) >= duration then
     print('SKIP  指定位置的剩餘片長不足')
   else
     ok = video.seek_to(target, buf) and check(target)

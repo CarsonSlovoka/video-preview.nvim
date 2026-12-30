@@ -4,6 +4,10 @@ local media = require('video-preview.media')
 local M = {}
 
 ---@class VideoPreview.Catalog
+---@field live? boolean
+---@field protocol? 'hls'|'dash'|'http'
+---@field dash? VideoPreview.Stream MPD advertised by a segmented representation
+---@field manifest_info? VideoPreview.MediaInfo Metadata for a probed master playlist
 ---@field variants VideoPreview.Stream[] One preferred stream per height, low to high
 ---@field videos VideoPreview.Stream[] All supported video formats in extractor order
 ---@field rejected table<string,boolean> Private URLs rejected in this catalog
@@ -19,6 +23,8 @@ local M = {}
 ---@field uncertain? boolean The extractor could not identify individual tracks
 
 ---@class VideoPreview.Resolved
+---@field live? boolean
+---@field protocol? 'hls'|'dash'|'http'|'rtsp'|'rtmp'
 ---@field video? VideoPreview.Stream
 ---@field audio? VideoPreview.Stream
 ---@field catalog? VideoPreview.Catalog
@@ -46,9 +52,8 @@ end
 function M.parse(data, msg)
   if type(data) ~= 'table' then return nil, msg.net_resolve end
   if data.entries or (data._type and data._type ~= 'video') then return nil, msg.net_playlist end
-  if data.is_live == true or data.live_status == 'is_live' or data.live_status == 'is_upcoming' then
-    return nil, msg.net_live
-  end
+  if data.live_status == 'is_upcoming' then return nil, msg.net_live end
+  local live = data.is_live == true or data.live_status == 'is_live'
   if data.has_drm == true then return nil, msg.net_formats end
   local cat = {
     variants = {},
@@ -56,16 +61,21 @@ function M.parse(data, msg)
     rejected = {},
     sounds = {},
     audio_rejected = {},
-    duration = number(data.duration),
+    live = live,
+    duration = not live and number(data.duration) or nil,
     tags = media.tags({ title = data.title, artist = data.artist or data.uploader, album = data.album }),
   }
   if http.valid(data.thumbnail) then cat.thumbnail = http.stream(data.thumbnail, data.http_headers) end
   local by_height = {}
   local formats = type(data.formats) == 'table' and #data.formats > 0 and data.formats or { data }
   for _, f in ipairs(formats) do
-    if type(f) == 'table' and playable(f) then
+    if type(f) == 'table' and f.protocol == 'http_dash_segments'
+        and f.has_drm ~= true and f.vcodec ~= 'images' and http.valid(f.manifest_url) then
+      -- The base URL may be a single fragment. Only the manifest is playable.
+      cat.dash = http.stream(f.manifest_url, data.http_headers, f.http_headers)
+    elseif type(f) == 'table' and playable(f) then
       local stream = http.stream(f.url, data.http_headers, f.http_headers)
-      stream.hls = f.protocol == 'm3u8' or f.protocol == 'm3u8_native'
+      stream.hls = stream.hls or f.protocol == 'm3u8' or f.protocol == 'm3u8_native'
       local options = f.downloader_options or data.downloader_options
       local size = type(options) == 'table' and number(options.http_chunk_size)
       if not stream.hls and size and size >= 65536 and size % 1 == 0 then
@@ -96,7 +106,7 @@ function M.parse(data, msg)
     end
   end
   table.sort(cat.variants, function(a, b) return a.height < b.height end)
-  if #cat.variants == 0 and not cat.sound then return nil, msg.net_formats end
+  if #cat.variants == 0 and not cat.sound and not cat.dash then return nil, msg.net_formats end
   return cat
 end
 
@@ -109,7 +119,9 @@ local function pair(cat, chosen)
     catalog = cat,
     video = chosen,
     audio = audio,
-    info = { tags = cat.tags, duration = cat.duration, video = chosen ~= nil, audio = audio ~= nil },
+    live = cat.live,
+    protocol = cat.protocol or ((chosen or audio) and (chosen or audio).hls and 'hls' or 'http'),
+    info = cat.manifest_info or { tags = cat.tags, duration = cat.duration, video = chosen ~= nil, audio = audio ~= nil },
   }
 end
 
@@ -145,7 +157,7 @@ function M.alternative_audio(result)
   end
   if not best then return end
   cat.replacement = best
-  return { catalog = cat, video = result.video, audio = best, info = result.info }
+  return vim.tbl_extend('force', result, { audio = best })
 end
 
 ---Try a distinct URL without another page lookup. Prefer the same height,
@@ -199,7 +211,7 @@ end
 -- Do the projection inside yt-dlp. A long recording can include tens of
 -- thousands of fragments, repeated for every rendition, plus storyboards.
 -- The two templates form one JSON object, including for single-URL sources.
-local fields = 'url,protocol,http_headers,vcodec,acodec,language,height,fps,has_drm,downloader_options'
+local fields = 'url,manifest_url,protocol,http_headers,vcodec,acodec,language,height,fps,has_drm,downloader_options'
 local projection = '{"item":%(.{_type,title,artist,uploader,album,duration,thumbnail,is_live,live_status,'
     .. fields .. '})j,"formats":%(formats.:.{' .. fields .. '}|[])j}'
 
@@ -264,6 +276,9 @@ function M.resolve(url, network, msg, done)
     if failed or result.code ~= 0 or bytes == 0 then
       local err = diagnostic:lower()
       if result.code == 124 or err:find('timed out') then return done(nil, msg.net_extract_timeout) end
+      if err:find('will begin in') or err:find('scheduled for') or err:find('premieres in') then
+        return done(nil, msg.net_live)
+      end
       if err:find('certificate verify failed') then return done(nil, msg.net_tls) end
       if err:find('sign in') or err:find('login required') or err:find('private video') then
         return done(nil, msg.net_auth)

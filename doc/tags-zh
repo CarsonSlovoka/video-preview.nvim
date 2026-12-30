@@ -4,6 +4,7 @@
 :VideoPreviewFullscreen	video-preview.zhx	/*:VideoPreviewFullscreen*
 :VideoPreviewHide	video-preview.zhx	/*:VideoPreviewHide*
 :VideoPreviewInfo	video-preview.zhx	/*:VideoPreviewInfo*
+:VideoPreviewLive	video-preview.zhx	/*:VideoPreviewLive*
 :VideoPreviewMode	video-preview.zhx	/*:VideoPreviewMode*
 :VideoPreviewSeek	video-preview.zhx	/*:VideoPreviewSeek*
 :VideoPreviewShow	video-preview.zhx	/*:VideoPreviewShow*
@@ -24,6 +25,7 @@ video-preview-i18n	video-preview.zhx	/*video-preview-i18n*
 video-preview-keymaps	video-preview.zhx	/*video-preview-keymaps*
 video-preview-language	video-preview.zhx	/*video-preview-language*
 video-preview-lifecycle	video-preview.zhx	/*video-preview-lifecycle*
+video-preview-live	video-preview.zhx	/*video-preview-live*
 video-preview-lua	video-preview.zhx	/*video-preview-lua*
 video-preview-modes	video-preview.zhx	/*video-preview-modes*
 video-preview-network	video-preview.zhx	/*video-preview-network*

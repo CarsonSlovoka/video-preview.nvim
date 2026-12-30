@@ -36,7 +36,7 @@ t to enter a time and q to stop. For English, see |video-preview-language|.
 ==============================================================================
 2. Commands                                           *video-preview-commands*
 
-Use HTTP(S) URLs or local paths with file completion. Omit the
+Use HTTP(S), RTSP or RTMP URLs or local paths. Omit an optional
 path to use the current file or the source of the current player. Escape
 spaces with a backslash. Prefix with :horizontal, :vertical or :tab to
 override the window type once.
@@ -47,6 +47,9 @@ override the window type once.
 
 :VideoPreviewAudio [file]                                 *:VideoPreviewAudio*
     Request sound for this video. See |video-preview-audio| for fallback.
+
+:VideoPreviewLive {URL}                                    *:VideoPreviewLive*
+    Open a live URL with sound. See |video-preview-live|.
 
 :VideoPreviewSilent [file]                               *:VideoPreviewSilent*
     Play video without mpv. An audio-only file needs |:AudioPreview|.
@@ -126,7 +129,7 @@ Key           Action              Effect ~
   J           quality_down        Decrease decoding resolution
   K           quality_up          Increase decoding resolution
   R           quality_reset       Restore initial resolution
-  S           source_quality      Choose a website video quality
+  S           source_quality      Choose a source height
   a           alpha_down          Decrease opacity
   A           alpha_up            Increase opacity
   0           alpha_reset         Restore initial opacity
@@ -174,7 +177,7 @@ Combine overrides in one call. Existing players keep their own options. >lua
       ffmpeg = 'ffmpeg', ffprobe = 'ffprobe',
       speed = { min = 0.25, max = 4, initial = 1, step = 0.25 },
       network = {
-        enabled = true, timeout = 15000,
+        enabled = true, timeout = 15000, rtsp_transport = 'tcp',
         cache = { enabled = true, max_bytes = 33554432 },
         reconnect = { enabled = true, attempts = 3, delay = 1000 },
         ytdlp = {
@@ -306,7 +309,7 @@ to target only the current buffer. >lua
 open(path, opts) returns true and the buffer number when accepted, or false
 on immediate failure. Probing and decoding are asynchronous. Accepted
 options include audio, audio_only, display, mode, fullscreen, language,
-source and quality. See |video-preview-network|.
+speed, source, quality, live and rtsp_transport. See |video-preview-live|.
 mode takes priority over fullscreen. Wait for the appropriate kind or
 audio.ready before sending media-specific controls.
 
@@ -367,7 +370,7 @@ No help tag    Check 'runtimepath' and run :helptags doc from the plugin
 ==============================================================================
 11. Network media and quality                          *video-preview-network*
 
-The four opening commands accept HTTP(S) URLs. Replace the examples with
+For broadcasts see |video-preview-live|. Replace the examples with
 single items you are authorized to play. Paste URLs without quotes. >vim
     :vertical VideoPreviewAudio https://youtu.be/VIDEO_ID
     :AudioPreview https://www.youtube.com/watch?v=VIDEO_ID
@@ -389,6 +392,7 @@ See |video-preview-setup| for defaults. All keys below are under network.
 
   enabled              Set false for local files only
   timeout              Per probe, read or stall, 100..600000 ms
+  rtsp_transport       RTSP media transport, 'tcp' (default) or 'udp'
   cache.enabled        Enable mpv memory read-ahead
   cache.max_bytes      Forward packet buffer in mpv, 1..2147483647 bytes
   reconnect.enabled    Retry failed connections
@@ -401,13 +405,63 @@ See |video-preview-setup| for defaults. All keys below are under network.
   ytdlp.playlist       Only false is accepted, one item at a time
   ytdlp.quality        Preferred source height, default 720p
 
+Live streams and manifests                                *video-preview-live*
+
+Use the usual commands for automatic detection. To request sound and
+force live controls for a URL, use |:VideoPreviewLive|. Examples >vim
+    :VideoPreviewAudio https://www.youtube.com/watch?v=VIDEO_ID
+    :VideoPreviewAudio https://example.org/channel/master.m3u8
+    :AudioPreview https://example.org/channel/live.mpd
+    :VideoPreviewSilent rtsp://127.0.0.1:8554/live/test
+    :VideoPreviewLive rtmp://127.0.0.1:1935/live/test
+<
+
+YouTube pages need a playable public stream from yt-dlp. Upcoming events
+are reported without waiting. A completed recording can play as VOD.
+For direct HLS and DASH, ffprobe identifies the format and video heights.
+A manifest with no reported duration is treated as live. For HTTP(S),
+set live to true or false in open() to override detection. Without a
+probe, use live = true for direct broadcasts. A forced live mode cannot
+turn a recording into a broadcast. Example overrides >lua
+    local video = require('video-preview')
+    video.open('rtsp://127.0.0.1:8554/live/test', {
+      audio = true, rtsp_transport = 'udp',
+    })
+    video.open('https://example.org/channel', {
+      source = 'direct', live = true, audio = true,
+    })
+<
+
+RTSP and RTMP always use direct live playback. Use a trusted playback URL
+without user:password@ or publishing keys. Set network.rtsp_transport
+to 'tcp' (default) or 'udp', or override it per open. An audible preview
+can require two readers on the camera or relay. Use |:VideoPreviewSilent|
+for a single reader. RTMP audio requires FFmpeg even for |:AudioPreview|.
+It feeds PCM to mpv through an anonymous socket with no cache file.
+
+Space disconnects and keeps the frame. Space again rejoins the broadcast.
+Press r to resolve the original link again. No DVR or recording is kept.
+Live playback runs at 1x with no seek, speed or audio offset controls.
+Press ? for applicable keys. S selects available source heights manually.
+A change of stream or crop can reconnect. By default hiding the video
+keeps sound playing. Returning to the video rejoins both tracks.
+Failure retries obey network.reconnect. A normal playlist end can stop
+playback. Live latency and the starting segment depend on the source
+and on the installed demuxers. Dynamic DASH needs a readable MPD and
+accessible segments. A list of fragments alone is insufficient.
+
+status().live and status().source.live indicate live mode. For a live
+player, duration is nil and position counts seconds since the last join.
+source.protocol reports http, hls, dash, rtsp or rtmp when resolved.
+The diagnostic script skips seek tests during live playback.
+
                                       *video-preview.source_quality()*
 Press S or call source_quality(nil, buf) for vim.ui.select. Remap or
 disable with keymaps.source_quality. Use best, worst or a cap like 720p.
 A cap selects the highest available height at or below it, falling back
-to the lowest. The preferred variant at each height comes from yt-dlp.
-An asterisk marks the requested setting. Direct links and sources with
-unknown heights have no quality menu. A switch tries to keep the time,
+to the lowest. A site uses yt-dlp ordering. Direct manifests use ffprobe.
+An asterisk marks the requested setting. Files and streams with unknown
+heights have no quality menu. Switching tries to keep the VOD position,
 pause, volume and mute state. J, K and R still adjust PNG dimensions. >lua
     local video = require('video-preview')
     local ok, buf = video.open('https://youtu.be/VIDEO_ID', {
@@ -424,7 +478,7 @@ extraction or 'site' to force it. quality overrides the default per open.
 
           *video-preview.open_under_cursor()* *video-preview.open_clipboard()*
 These functions take the same options as open and return true and a buffer
-number on acceptance. They use the URL at the cursor or the first HTTP(S)
+number on acceptance. They use the URL at the cursor or the first valid
 URL in register + respectively. The latter needs a clipboard provider.
 Global mappings are opt-in. >lua
     local video = require('video-preview')
@@ -479,9 +533,9 @@ with a trusted public URL. Omit the seconds to test only the start. >sh
 Limitations and privacy ~
 When one track buffers the other can pause. Except for format changes,
 retries reopen the original URL. Seeking and recovery depend on server
-and format support. Expired direct links may need a new URL. Only public
-single items with usable HTTP(S) on-demand streams are supported. No live
-controls, playlists, login or DRM. Extractor JSON is limited to 16 MiB.
+and format support. Expired direct links may need a new URL. Use a single
+playable stream. Website playlists, login and DRM are unsupported.
+Extractor JSON is limited to 16 MiB.
 
 Media, thumbnails and JSON use memory and pipes. Disk media caching,
 yt-dlp user configuration and browser cookies are disabled. External
@@ -498,6 +552,7 @@ not fix HTTP 403 or 429. Check access and network conditions.
 12. Playback speed                                      *video-preview-speed*
                                                      *video-preview.speed()*
 
+Live streams stay at 1x. See |video-preview-live|.
 Use lowercase s or |:VideoPreviewSpeed| to prompt. Enter 1.37 or 1.37x.
 Cancel or submit an empty prompt to keep the current rate. Uppercase S
 selects source quality. Examples >vim
