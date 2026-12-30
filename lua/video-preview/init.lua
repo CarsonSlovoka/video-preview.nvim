@@ -308,7 +308,7 @@ function M.setup(opts)
   end
   assert(speed.min >= 0.1 and speed.min <= 1 and speed.max >= 1 and speed.max <= 8
     and speed.min < speed.max and speed.initial >= speed.min and speed.initial <= speed.max
-    and speed.step >= 0.001 and speed.step <= 32, msg.speed_bounds)
+    and speed.step >= 0.001 and speed.step <= 8, msg.speed_bounds)
   check('fps', 1, 60, true)
   check('max_width', 16, 7680, true)
   check('max_height', 16, 7680, true)
@@ -580,7 +580,11 @@ local function play(s, at, paused, keep_audio, final)
     tempo = s.tempo, crop_zoom = math.max(100, s.zoom), viewbox = s.viewbox, alpha = s.alpha,
   })
   local video = s.path
-  if s.net then video = assert(s.net.resolved.video) end
+  if s.net then
+    local result = s.net.resolved
+    video = assert(result.video)
+    if result.catalog and result.catalog.ranges then opts.request_size = video.chunk_size end
+  end
   s.cancel = decoder.start(video, opts, target, paused, function(frame, timestamp)
     if s.closed or serial ~= s.serial then return end
     view.show(s, frame)
@@ -592,8 +596,13 @@ local function play(s, at, paused, keep_audio, final)
     s.cancel = nil
     if s.net and (problem or frames == 0 or
           (not paused and s.duration and target + frames / s.cfg.fps + 2 < s.duration)) then
-      local err = (problem == s.msg.net_refused or problem == s.msg.net_tls) and problem or s.msg.net_stream
-      return recover(s, err, false, err == s.msg.net_tls)
+      if problem == s.msg.net_tls or problem == s.msg.net_rate_limited then
+        return recover(s, problem, false, true)
+      end
+      if problem == s.msg.net_video_forbidden then
+        return recover(s, problem, false, false, frames == 0)
+      end
+      return recover(s, s.msg.net_stream)
     end
     if problem or (frames == 0 and not s.frame) then
       close(s)
@@ -954,6 +963,8 @@ end
 ---@field choices string[] Known heights in descending order
 ---@field state? string Transient network state, otherwise nil
 ---@field retries integer
+---@field fallbacks integer Format switches after video HTTP 403
+---@field request_size? integer Active FFmpeg HTTP range limit, in bytes
 
 ---@class VideoPreview.Status
 ---@field speed number Playback multiplier
@@ -1009,6 +1020,8 @@ function M.status(buf)
       quality = net.quality,
       state = net.state,
       retries = net.attempts,
+      fallbacks = net.fallbacks or 0,
+      request_size = s.kind == 'video' and cat and cat.ranges and stream and stream.chunk_size or nil,
       selected = s.kind == 'video' and stream and stream.height and stream.height .. 'p' or nil,
       choices = s.kind == 'video' and cat and source.choices(cat) or {},
     }
@@ -1162,13 +1175,14 @@ local function begin(s, info)
   return true
 end
 
----Bound the number of retries, including resolver failures. A retry always
----starts from the original URL, never an expired signed CDN address.
+---Format changes and fresh lookups share a single retry budget. Prefer
+---fresh links on mid-stream failure or when no alternate URL remains.
 ---@param s VideoPreview.Player
 ---@param reason string Localized message, never raw tool stderr
 ---@param audio_failure? boolean
 ---@param permanent? boolean
-recover = function(s, reason, audio_failure, permanent)
+---@param try_variant? boolean FFmpeg received HTTP 403 before the first frame
+recover = function(s, reason, audio_failure, permanent, try_variant)
   if s.closed then return end
   local net, policy = s.net, s.cfg.network.reconnect
   if permanent or not policy.enabled or net.attempts >= policy.attempts then
@@ -1176,6 +1190,8 @@ recover = function(s, reason, audio_failure, permanent)
     close(s)
     return warn(reason)
   end
+  local selected = try_variant and source.alternative(net.resolved) or nil
+  if selected then net.fallbacks = (net.fallbacks or 0) + 1 end
   release(s)
   net.attempts, net.state = net.attempts + 1, 'reconnecting'
   if s.kind == 'audio' then s.layout = nil end
@@ -1186,7 +1202,7 @@ recover = function(s, reason, audio_failure, permanent)
     if s.closed or epoch ~= net.epoch then return end
     net.retry:close()
     net.retry = nil
-    load_network(s)
+    load_network(s, selected)
   end))
   view.status(s)
 end
@@ -1251,7 +1267,7 @@ function M.source_quality(value, buf)
   end
   if not source.quality(value) then return warn(s.msg.net_quality) end
   local result = source.select(cat, value)
-  net.quality = value
+  net.quality, net.fallbacks, cat.rejected = value, 0, {}
   if result.video ~= net.resolved.video then
     advance(s)
     release(s)

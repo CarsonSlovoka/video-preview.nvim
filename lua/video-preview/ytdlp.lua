@@ -5,6 +5,9 @@ local M = {}
 
 ---@class VideoPreview.Catalog
 ---@field variants VideoPreview.Stream[] One preferred stream per height, low to high
+---@field videos VideoPreview.Stream[] All supported video formats in extractor order
+---@field rejected table<string,boolean> Private URLs rejected in this catalog
+---@field ranges? boolean Configured FFmpeg can limit HTTP request size
 ---@field sound? VideoPreview.Stream Preferred audio-only stream
 ---@field fallback? VideoPreview.Stream Combined variant for audio fallback
 ---@field thumbnail? VideoPreview.Stream
@@ -32,7 +35,7 @@ local function playable(f)
 end
 
 ---yt-dlp orders formats from least to most preferred. Keep only the last
----usable variant for each height and discard descriptions, fragments etc.
+---usable variant for each menu entry, but retain alternatives for HTTP 403.
 ---@param data table
 ---@param msg table<string,string>
 ---@return VideoPreview.Catalog? catalog
@@ -46,6 +49,8 @@ function M.parse(data, msg)
   if data.has_drm == true then return nil, msg.net_formats end
   local cat = {
     variants = {},
+    videos = {},
+    rejected = {},
     duration = number(data.duration),
     tags = media.tags({ title = data.title, artist = data.artist or data.uploader, album = data.album }),
   }
@@ -61,6 +66,13 @@ function M.parse(data, msg)
         local height = number(f.height)
         if height and height <= 65536 and height % 1 == 0 then stream.height = height end
         stream.fps = number(f.fps)
+        stream.hls = f.protocol == 'm3u8' or f.protocol == 'm3u8_native'
+        local options = f.downloader_options or data.downloader_options
+        local size = type(options) == 'table' and number(options.http_chunk_size)
+        if not stream.hls and size and size >= 65536 and size % 1 == 0 then
+          stream.chunk_size = math.min(size, 4 * 1024 * 1024)
+        end
+        table.insert(cat.videos, stream)
         stream.combined = f.acodec ~= 'none'
         if stream.combined then cat.fallback = stream end
         by_height[stream.height or 0] = stream
@@ -79,15 +91,9 @@ function M.parse(data, msg)
 end
 
 ---@param cat VideoPreview.Catalog
----@param quality string
+---@param chosen? VideoPreview.Stream
 ---@return VideoPreview.Resolved
-function M.select(cat, quality)
-  local choices = cat.variants
-  local chosen = choices[1]
-  local cap = quality == 'best' and math.huge or tonumber(quality:match('^(%d+)p$')) or 0
-  for _, stream in ipairs(choices) do
-    if (stream.height or 0) <= cap then chosen = stream end
-  end
+local function pair(cat, chosen)
   local audio = cat.sound or (chosen and chosen.combined and chosen) or cat.fallback
   return {
     catalog = cat,
@@ -97,10 +103,58 @@ function M.select(cat, quality)
   }
 end
 
+---Try a distinct URL without another page lookup. Prefer the same height,
+---then descending heights. At equal height try a different transport first.
+---Do not hand a known rejected combined stream back to mpv as audio.
+---@param result VideoPreview.Resolved
+---@return VideoPreview.Resolved?
+function M.alternative(result)
+  local cat, current = result.catalog, result.video
+  if not cat or not current then return end
+  cat.rejected[current.url] = true
+  local best, score
+  for i = #cat.videos, 1, -1 do
+    local stream = cat.videos[i]
+    local h = stream.height or 0
+    if h <= (current.height or 0) and (h > 0 or not current.height)
+        and not cat.rejected[stream.url] then
+      local rank = h * 2 + (stream.hls ~= current.hls and 1 or 0)
+      if not score or rank > score then best, score = stream, rank end
+    end
+  end
+  if not best then return end
+  local next_pair = pair(cat, best)
+  if next_pair.audio and cat.rejected[next_pair.audio.url] then
+    next_pair.audio = nil
+    for i = #cat.videos, 1, -1 do
+      local stream = cat.videos[i]
+      if stream.combined and not cat.rejected[stream.url] then
+        next_pair.audio = stream
+        break
+      end
+    end
+    next_pair.info.audio = next_pair.audio ~= nil
+  end
+  return next_pair
+end
+
+---@param cat VideoPreview.Catalog
+---@param quality string
+---@return VideoPreview.Resolved
+function M.select(cat, quality)
+  local choices = cat.variants
+  local chosen = choices[1]
+  local cap = quality == 'best' and math.huge or tonumber(quality:match('^(%d+)p$')) or 0
+  for _, stream in ipairs(choices) do
+    if (stream.height or 0) <= cap then chosen = stream end
+  end
+  return pair(cat, chosen)
+end
+
 -- Do the projection inside yt-dlp. A long recording can include tens of
 -- thousands of fragments, repeated for every rendition, plus storyboards.
 -- The two templates form one JSON object, including for single-URL sources.
-local fields = 'url,protocol,http_headers,vcodec,acodec,height,fps,has_drm'
+local fields = 'url,protocol,http_headers,vcodec,acodec,height,fps,has_drm,downloader_options'
 local projection = '{"item":%(.{_type,title,artist,uploader,album,duration,thumbnail,is_live,live_status,'
     .. fields .. '})j,"formats":%(formats.:.{' .. fields .. '}|[])j}'
 
@@ -169,7 +223,8 @@ function M.resolve(url, network, msg, done)
       if err:find('sign in') or err:find('login required') or err:find('private video') then
         return done(nil, msg.net_auth)
       end
-      if err:find('http error 403') or err:find('http error 429') then return done(nil, msg.net_refused) end
+      if err:find('http error 429') then return done(nil, msg.net_rate_limited) end
+      if err:find('http error 403') then return done(nil, msg.net_refused) end
       return done(nil, msg.net_resolve)
     end
     local valid, cat, reason = pcall(function()

@@ -16,6 +16,7 @@ local M = {}
 ---@field quality string
 ---@field label string Host only, safe for the buffer name
 ---@field resolved? VideoPreview.Resolved
+---@field fallbacks? integer Alternative formats tried since open or manual selection
 ---@field attempts integer Consecutive retries, reset after sustained progress
 ---@field last? number Last observed playback position
 ---@field since? number Monotonic time of last delivered frame or audio update
@@ -128,6 +129,36 @@ function M.extract(line, column)
   end
 end
 
+-- Ask the actual executable once. Vendor builds may backport HTTP options.
+local range_support = {}
+
+---@param s VideoPreview.Player
+---@param cat VideoPreview.Catalog
+---@param ready fun()
+local function check_ranges(s, cat, ready)
+  local exe, epoch = s.cfg.ffmpeg, s.net.epoch
+  if s.force_audio or not vim.iter(cat.videos):any(function(v) return v.chunk_size ~= nil end) then
+    return ready()
+  end
+  if range_support[exe] ~= nil then
+    cat.ranges = range_support[exe]
+    return ready()
+  end
+  local ok, job = pcall(vim.system, { exe, '-hide_banner', '-h', 'protocol=http' }, {
+    env = media.environment(), clear_env = true, timeout = 3000,
+  }, vim.schedule_wrap(function(r)
+    if s.closed or s.net.epoch ~= epoch then return end
+    s.probe = nil
+    if r.code == 0 then
+      local help = (r.stdout or '') .. (r.stderr or '')
+      cat.ranges = help:find('%s%-request_size%s') ~= nil and help:find('%s%-short_seek_size%s') ~= nil
+      range_support[exe] = cat.ranges
+    end
+    ready()
+  end))
+  if ok then s.probe = job else ready() end
+end
+
 ---The player owns at most one active metadata job. All completions run
 ---on the main loop, including failure to spawn a tool.
 ---@param s VideoPreview.Player
@@ -144,7 +175,7 @@ function M.resolve(s, done)
       if not cat then
         return done(nil, error, error == msg.net_playlist or error == msg.net_live
           or error == msg.net_formats or error == msg.net_missing or error == msg.net_size
-          or error == msg.net_auth or error == msg.net_tls)
+          or error == msg.net_auth or error == msg.net_tls or error == msg.net_rate_limited)
       end
       local result = ytdlp.select(cat, net.quality)
       if cat.uncertain and #cat.variants == 1 and not cat.sound then
@@ -159,7 +190,7 @@ function M.resolve(s, done)
         end)
         if s.probe then return end
       end
-      done(result)
+      check_ranges(s, cat, function() done(result) end)
     end)
   end
   if net.route == 'site' then return site() end
@@ -195,4 +226,5 @@ function M.choices(cat)
 end
 
 M.select = ytdlp.select
+M.alternative = ytdlp.alternative
 return M

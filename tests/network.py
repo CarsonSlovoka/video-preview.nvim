@@ -47,6 +47,17 @@ def fake_extractor(page):
     if page.endswith("blocked-stream"):
         item["formats"] = [{"url": base + "/denied.mp4?token=secret",
                             "vcodec": "h264", "acodec": "none"}]
+    if page.endswith(("same-height", "lower-height", "throttled", "ranges")):
+        top = item["formats"][-1]
+        if page.endswith("lower-height"):
+            item["formats"].pop()
+        path = "/denied.mp4"
+        if page.endswith("throttled"):
+            path = "/throttled.mp4"
+        if page.endswith("ranges"):
+            path = "/ranges.mp4"
+        item["formats"].append(dict(top, url=base + path + "?token=secret",
+                                    downloader_options={"http_chunk_size": 65536}))
     formats = item.pop("formats")
     print(json.dumps({"item": item, "formats": formats}))
 
@@ -80,6 +91,13 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/small.mp4", "/large.mp4", "/sound.mp4", "/cover.png"):
             if self.headers.get("Cookie") or not self.headers.get("Referer"):
                 return self.send_error(403)
+        if path == "/throttled.mp4":
+            return self.send_error(429)
+        if path == "/ranges.mp4":
+            r = re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", ""))
+            if not r or int(r[2]) - int(r[1]) + 1 > 65536:
+                return self.send_error(403)
+            path = "/large.mp4"
         if path == "/denied.mp4":
             return self.send_error(403)
         if path == "/once.mp4":

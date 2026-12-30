@@ -29,6 +29,12 @@ function M.args(path, cfg, position, single)
   end
   local input, url = http.input(path, cfg)
   local a = vim.list_extend({ '-nostdin', '-hide_banner', '-loglevel', 'error' }, input)
+  if type(path) == 'table' and cfg.request_size then
+    -- Let FFmpeg advance the byte range on each read and seek. A fixed
+    -- Range header would keep replaying the same bytes.
+    local bytes = tostring(cfg.request_size)
+    vim.list_extend(a, { '-request_size', bytes, '-short_seek_size', bytes })
+  end
   if position > 0 or type(path) == 'string' then
     vim.list_extend(a, { '-ss', (('%.6f'):format(position):gsub(',', '.')) })
   end
@@ -175,8 +181,10 @@ function M.start(path, cfg, position, single, on_frame, on_end, clock)
     if data then
       local output = errors .. data
       if type(path) == 'table' then
-        if output:find('403 Forbidden') or output:find('429 Too Many') then
-          network_error = msg.net_refused
+        if output:find('429 Too Many') or output:find('HTTP error 429') or output:find('Server returned 429') then
+          network_error = msg.net_rate_limited
+        elseif output:find('403 Forbidden') or output:find('HTTP error 403') or output:find('Server returned 403') then
+          network_error = msg.net_video_forbidden
         elseif output:lower():find('certificate verification') or output:lower():find('certificate verify') then
           network_error = msg.net_tls
         end

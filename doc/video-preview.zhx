@@ -425,8 +425,24 @@ direct 略過網站解析，或指定 site 強制解析網頁。quality 只覆�
 quality、selected、choices、retries 及 state。state 可為 resolving、
 buffering、reconnecting 或 nil。按 q 取消解析、重試或播放
 
+HTTP 影像請求 ~
+若 yt-dlp 提供 HTTP(S) 影像的分段大小，且 FFmpeg 同時支援
+request_size 和 short_seek_size，會啟用分段讀取。每次最多 4 MiB，
+忽略小於 64 KiB 的提示。HLS 及直接開啟的媒體網址維持原行為。
+source.request_size 為每次請求的位元組上限，未啟用為 nil
+
+首幀前收到影像 HTTP 403 時，先試同畫質的其他網址，再試較低畫質。
+相同高度優先切換傳輸方式。各次嘗試共用 network.reconnect 的設定，
+停用重試也會停用自動換格式。source.fallbacks 記錄自動切換次數，
+手動選畫質後歸零。selected 顯示實際高度。yt-dlp 或 FFmpeg 明確
+收到 HTTP 429 時停止自動重試
+
+在解壓後的專案目錄無聲測試。URL 請換成可信任的公開網址。
+省略最後的秒數只測開頭，指定秒數會再測跳轉 >sh
+    nvim --clean -i NONE -l scripts/check-video.lua 'URL' 60
+<
 限制與隱私 ~
-緩衝時暫停另一側影音。重試會重新解析原始網址並嘗試恢復位置。
+緩衝時暫停另一側影音。除了換格式，重試會重新開啟原始網址。
 跳轉及恢復需伺服器與格式支援。直連過期時仍需取得新網址。
 僅支援工具可讀的公開單片 HTTP(S) 隨選串流。無直播控制、登入、
 播放清單或 DRM 支援。解析資料上限為 16 MiB

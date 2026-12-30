@@ -13,6 +13,8 @@ end
 ---@field headers table<string,string> Filtered request headers
 ---@field height? integer
 ---@field fps? number
+---@field chunk_size? integer Bounded HTTP read size suggested by the extractor
+---@field hls? boolean Native HLS playlist, not a byte-addressable media file
 ---@field combined? boolean True if this variant may also contain audio
 
 ---@param value any

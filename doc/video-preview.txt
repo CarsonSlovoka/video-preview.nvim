@@ -440,9 +440,25 @@ quality, selected, choices, retries and state. Transient states include
 resolving, buffering and reconnecting. Otherwise state may be nil.
 Press q to cancel pending work or stop playback.
 
+HTTP video requests ~
+For HTTP(S) video with a valid yt-dlp chunk hint, FFmpeg uses request_size
+and short_seek_size if both options are available. The limit is 4 MiB.
+Hints below 64 KiB are ignored. HLS and user-entered direct links keep
+their previous behavior. source.request_size is the byte limit or nil.
+
+A video HTTP 403 before the first frame can trigger a different format
+at the same height, then a lower height. A different transport is preferred
+at equal height. These attempts share network.reconnect settings with
+normal retries. Disable retries to disable format changes. source.fallbacks
+counts these switches until a manual quality change. selected reports the
+actual height. HTTP 429 from yt-dlp or FFmpeg stops automatic retries.
+Run a silent smoke test from the extracted plugin directory. Replace URL
+with a trusted public URL. Omit the seconds to test only the start. >sh
+    nvim --clean -i NONE -l scripts/check-video.lua 'URL' 60
+<
 Limitations and privacy ~
-When one track buffers the other can pause. Retries resolve the original
-page again and attempt to resume. Seeking and recovery depend on server
+When one track buffers the other can pause. Except for format changes,
+retries reopen the original URL. Seeking and recovery depend on server
 and format support. Expired direct links may need a new URL. Only public
 single items with usable HTTP(S) on-demand streams are supported. No live
 controls, playlists, login or DRM. Extractor JSON is limited to 16 MiB.

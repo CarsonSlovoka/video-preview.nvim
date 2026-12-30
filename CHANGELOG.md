@@ -6,6 +6,7 @@
 
 ### Added
 
+- 新增 `scripts/check-video.lua`，可在終端機用這份外掛無聲測試開頭與指定時間點。`status().source` 新增 `request_size` 和 `fallbacks`
 - 影片及純音訊支援動態調速。按 `,`、`.` 減速或加速，`s` 輸入自訂倍速，Backspace 回到 1 倍。可用 `:VideoPreviewSpeed`、`speed()`、`open()` 和 `setup()` 指定倍速，`status().speed` 回報目前值
 - 原有四個開啟指令與 `open()` 可播放 HTTP(S) 影音直連，另可透過選用的 yt-dlp 解析 YouTube、Shorts 及其他網站的公開單片隨選影音
 - 新增 `network` 設定，可調整逾時、記憶體預讀、重試與來源畫質。網站純音訊播放優先使用獨立音軌，可顯示縮圖
@@ -20,6 +21,7 @@
 
 ### Fixed
 
+- FFmpeg 支援分段讀取時採用 yt-dlp 的 HTTP 影像分段提示，保留同畫質備選格式，避免首幀前遇到 HTTP 403 時反覆選回同一份串流。區分頁面與影像遭拒的訊息，解析或解碼明確收到 HTTP 429 時停止自動重試
 - 修正部分長片解析超過 15 秒或因完整分段表過大而無法開始播放的問題。設定 HTTP 代理時允許 FFmpeg 的 HTTPS 通道，保留 TLS 驗證
 
 ## v0.1.0

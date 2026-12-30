@@ -18,7 +18,9 @@ uv.spawn = function(exe, opts, done)
     has(args, '--cache-on-disk=no')
     has(args, '--demuxer-max-bytes=33554432')
     table.insert(args, 1, '--ao=null')
-  elseif exe == 'ffprobe' or exe == 'ffmpeg' then
+  elseif (exe == 'ffmpeg' or exe == vim.env.VP_RANGE_FFMPEG) and vim.tbl_contains(args, 'protocol=http') then
+    has(args, '-h')
+  elseif exe == 'ffprobe' or exe == 'ffmpeg' or exe == vim.env.VP_RANGE_FFMPEG then
     assert(vim.tbl_contains(args, 'http,https,tcp,tls')
       or vim.tbl_contains(args, 'http,https,tcp,tls,httpproxy'))
     if exe == 'ffmpeg' then assert(args[#args] == 'pipe:1') end
@@ -200,7 +202,66 @@ assert(video.seek_to('25:30'))
 wait(function(s) return s.position > 1530.2 and s.speed == 1.5 end, 'late seek')
 stop()
 print('PASS 26:32 memory-only VOD at 1.5x and seek to 25:30')
-for _, case in ipairs({ { 'blocked-stream', msg.net_refused }, { 'slow', msg.net_extract_timeout }, { 'large-metadata', msg.net_size },
+local variants = assert(yt.parse({
+  formats = {
+    { height = 360,  url = base .. '/low' },
+    { height = 720,  url = base .. '/list',  protocol = 'm3u8_native',                           downloader_options = { http_chunk_size = 65536 } },
+    { height = 720,  url = base .. '/other' },
+    { height = 720,  url = base .. '/top' },
+    { height = 720,  url = base .. '/top',   downloader_options = { http_chunk_size = 10485760 } },
+    { height = 1080, url = base .. '/higher' },
+  }
+}, msg))
+local pair = yt.select(variants, '720p')
+assert(pair.video.chunk_size == 4194304)
+pair = assert(yt.alternative(pair))
+assert(pair.video.hls and not pair.video.chunk_size)
+pair = assert(yt.alternative(pair))
+assert(pair.video.url == base .. '/other')
+pair = assert(yt.alternative(pair))
+assert(pair.video.height == 360 and not yt.alternative(pair))
+local function retry_case(name, height)
+  local start = launches[arg[1]]
+  assert(video.open(base .. '/' .. name, { source = 'site', audio = true, speed = 1.5 }))
+  wait(function(v) return v.audio.pts and v.position > 0.25 end, name)
+  local st = video.status()
+  assert(st.source.selected == height and st.source.quality == '720p' and st.speed == 1.5)
+  assert(st.source.fallbacks == 1 and st.source.retries == 1 and launches[arg[1]] == start + 1)
+  assert(not vim.inspect(st):find('secret'))
+  assert(video.seek_to(4))
+  wait(function(v) return v.position > 4.25 and v.audio.pts > 4 end, 'seek after 403')
+  assert(video.status().source.fallbacks == 1)
+  stop()
+end
+retry_case('same-height', '360p')
+retry_case('lower-height', '180p')
+print('PASS video 403 switches format, preserves audio, seek and rate, prefers same height')
+local started = launches[arg[1]]
+assert(video.open(base .. '/throttled', { source = 'site', audio = false }))
+assert(vim.wait(4500, function() return #notices == 1 end))
+assert(not video.status() and notices[1]:find('429') and launches[arg[1]] == started + 1, vim.inspect(notices))
+notices = {}
+stop()
+print('PASS HTTP 429 does not rotate formats or retry')
+local ff = vim.env.VP_RANGE_FFMPEG or 'ffmpeg'
+local probe = vim.system({ ff, '-hide_banner', '-h', 'protocol=http' }):wait()
+local capable = ((probe.stdout or '') .. (probe.stderr or '')):find('%s%-request_size%s')
+video.setup(vim.tbl_extend('force', opts, { ffmpeg = ff }))
+assert(video.open(base .. '/ranges', { source = 'site', audio = false }))
+wait(function(v) return v.position > 1.1 end, 'read consecutive ranges')
+local state = video.status().source
+if capable then
+  assert(state.request_size == 65536 and state.fallbacks == 0)
+  print('PASS FFmpeg bounded reads across multiple HTTP ranges')
+else
+  assert(not state.request_size and state.fallbacks == 1)
+  print('PASS legacy FFmpeg omits unsupported HTTP options and recovers via alternative')
+end
+assert(video.seek_to(7))
+wait(function(v) return v.position > 7.25 end, 'range seek')
+assert(video.status().source.fallbacks == state.fallbacks)
+stop()
+for _, case in ipairs({ { 'blocked-stream', msg.net_video_forbidden }, { 'slow', msg.net_extract_timeout }, { 'large-metadata', msg.net_size },
   { 'denied',         msg.net_refused } }) do
   video.setup({
     language = 'en',
