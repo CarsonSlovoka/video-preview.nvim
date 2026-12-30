@@ -58,6 +58,24 @@ def fake_extractor(page):
             path = "/ranges.mp4"
         item["formats"].append(dict(top, url=base + path + "?token=secret",
                                     downloader_options={"http_chunk_size": 65536}))
+    if page.endswith(("audio-retry", "audio-429", "audio-blocked", "long-audio", "combined-audio")):
+        sound = item["formats"][0]
+        path = "/denied.mp4"
+        if page.endswith("long-audio"):
+            item["duration"] = 1592
+            sound["url"] = base + "/long.m4a"
+            item["formats"] = [sound, {"url": base + "/long.mp4", "height": 90,
+                                      "vcodec": "h264", "acodec": "none"}]
+            path = "/audio-ranges.m4a"
+        if page.endswith("audio-429"):
+            path = "/throttled.mp4"
+        if page.endswith(("audio-blocked", "combined-audio")):
+            item["formats"].pop(0)
+        if page.endswith("combined-audio"):
+            item["formats"].insert(0, {"url": base + "/movie.mp4", "height": 360,
+                                       "vcodec": "h264", "acodec": "aac"})
+        item["formats"].append(dict(sound, url=base + path + "?token=secret", acodec="opus",
+                                    downloader_options={"http_chunk_size": 65536}))
     formats = item.pop("formats")
     print(json.dumps({"item": item, "formats": formats}))
 
@@ -93,11 +111,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_error(403)
         if path == "/throttled.mp4":
             return self.send_error(429)
-        if path == "/ranges.mp4":
+        if path in ("/ranges.mp4", "/audio-ranges.m4a"):
             r = re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", ""))
             if not r or int(r[2]) - int(r[1]) + 1 > 65536:
                 return self.send_error(403)
-            path = "/large.mp4"
+            path = "/large.mp4" if path == "/ranges.mp4" else "/long.m4a"
         if path == "/denied.mp4":
             return self.send_error(403)
         if path == "/once.mp4":
@@ -140,6 +158,9 @@ if __name__ == "__main__":
         fake_extractor(sys.argv[-1])
         sys.exit(0)
     data = {
+        "/long.m4a": ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:sample_rate=16000",
+                            "-t", "1592", "-c:a", "aac", "-b:a", "32k",
+                            "-movflags", "frag_keyframe+empty_moov", "-frag_duration", "2000000", "-f", "mp4"),
         "/long.mp4": ffmpeg("-f", "lavfi", "-i", "testsrc2=size=160x90:rate=2",
                             "-t", "1592", "-c:v", "libx264", "-g", "10", "-preset", "ultrafast",
                             "-movflags", "frag_keyframe+empty_moov", "-f", "mp4"),
@@ -157,6 +178,6 @@ if __name__ == "__main__":
         try:
             subprocess.run(["nvim", "--clean", "-i", "NONE", "-l", "tests/network.lua",
                             os.path.abspath(__file__), shutil.which("yt-dlp") or ""],
-                           check=True, timeout=90)
+                           check=True, timeout=150)
         finally:
             server.shutdown()

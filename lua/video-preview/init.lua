@@ -479,7 +479,13 @@ local function check_network(s)
   -- A legitimate frame interval can be several seconds at low FPS and speed.
   local frame_ms = s.kind == 'video' and 1000 / (s.cfg.fps * s.tempo.rate) or 0
   if ms > s.cfg.network.timeout + frame_ms then
-    recover(s, s.msg.net_timeout)
+    -- Let mpv classify a failed open, seek or stalled audio request.
+    -- A generic page retry here could select the same failed track again.
+    if audio and (audio.failing or not audio.loaded or audio.buffering or (audio.target and not audio.ready)) then
+      audio:fail(s.msg.mpv_timeout)
+    else
+      recover(s, s.msg.net_timeout)
+    end
   elseif ms > math.max(450, 2 * frame_ms) or (audio and audio.buffering) then
     if s.cancel and audio and audio.running and not audio.buffering then audio:buffer(true, true) end
     if net.state ~= 'buffering' then
@@ -656,6 +662,9 @@ local function audio_error(s, reason)
   if s.kind == 'audio' or not s.cfg.audio.fallback then
     close(s)
     return warn(reason)
+  end
+  if s.net and reason ~= s.msg.silent_video then
+    vim.notify('video-preview.nvim  ' .. s.msg.net_audio_silent:format(reason), vim.log.levels.WARN)
   end
   if s.net and s.paused and not s.frame and not s.cancel then
     play(s, s.pos, true, false, s.ended)
@@ -963,6 +972,8 @@ end
 ---@field choices string[] Known heights in descending order
 ---@field state? string Transient network state, otherwise nil
 ---@field retries integer
+---@field audio_fallbacks integer Number of alternative audio streams tried
+---@field audio_request_size? integer Requested mpv chunk size, if supplied
 ---@field fallbacks integer Format switches after video HTTP 403
 ---@field request_size? integer Active FFmpeg HTTP range limit, in bytes
 
@@ -1021,6 +1032,8 @@ function M.status(buf)
       state = net.state,
       retries = net.attempts,
       fallbacks = net.fallbacks or 0,
+      audio_fallbacks = net.audio_fallbacks or 0,
+      audio_request_size = s.audio and result and result.audio and result.audio.chunk_size or nil,
       request_size = s.kind == 'video' and cat and cat.ranges and stream and stream.chunk_size or nil,
       selected = s.kind == 'video' and stream and stream.height and stream.height .. 'p' or nil,
       choices = s.kind == 'video' and cat and source.choices(cat) or {},
@@ -1159,8 +1172,12 @@ local function begin(s, info)
     s.cfg.audio.volume, s.cfg.audio.muted = s.volume, s.muted
     s.audio, reason = Audio.open(path, s.cfg.audio, function(message)
       if s.closed or (s.net and epoch ~= s.net.epoch) then return end
+      if s.net and (message == s.msg.net_rate_limited or message == s.msg.net_tls) then
+        return audio_error(s, message)
+      end
       if s.net and (message == s.msg.mpv_unavailable or message == s.msg.mpv_timeout
-            or message == s.msg.mpv_exit or message == s.msg.mpv_disconnected) then
+            or message == s.msg.mpv_exit or message == s.msg.mpv_disconnected
+            or message == s.msg.net_audio_forbidden or message == s.msg.mpv_seek) then
         return recover(s, message, true)
       end
       audio_error(s, message)
@@ -1190,8 +1207,14 @@ recover = function(s, reason, audio_failure, permanent, try_variant)
     close(s)
     return warn(reason)
   end
-  local selected = try_variant and source.alternative(net.resolved) or nil
-  if selected then net.fallbacks = (net.fallbacks or 0) + 1 end
+  local selected
+  if audio_failure then
+    selected = source.alternative_audio(net.resolved)
+    if selected then net.audio_fallbacks = (net.audio_fallbacks or 0) + 1 end
+  elseif try_variant then
+    selected = source.alternative(net.resolved)
+    if selected then net.fallbacks = (net.fallbacks or 0) + 1 end
+  end
   release(s)
   net.attempts, net.state = net.attempts + 1, 'reconnecting'
   if s.kind == 'audio' then s.layout = nil end

@@ -14,6 +14,9 @@ end
 ---@field height? integer
 ---@field fps? number
 ---@field chunk_size? integer Bounded HTTP read size suggested by the extractor
+---@field language? string Language tag reported by yt-dlp
+---@field codec? string Audio codec, for selecting a different encoding
+---@field curl_ranges? boolean mpv supports its own curl range option
 ---@field hls? boolean Native HLS playlist, not a byte-addressable media file
 ---@field combined? boolean True if this variant may also contain audio
 
@@ -88,6 +91,14 @@ function M.mpv(stream, network)
     '--demuxer-max-bytes=' .. network.cache.max_bytes, '--demuxer-max-back-bytes=0',
     '--cache-pause=yes',
   }
+  if stream.chunk_size then
+    -- mpv can link a different libavformat from the ffmpeg executable.
+    -- Pass stream options, not demuxer options. Older libraries ignore
+    -- unknown dictionary keys. The optional curl CLI switch needs a probe.
+    local size = tostring(stream.chunk_size)
+    args[#args + 1] = '--stream-lavf-o=request_size=' .. size .. ',short_seek_size=' .. size
+    if stream.curl_ranges then args[#args + 1] = '--curl-max-request-size=' .. size end
+  end
   local ca = vim.env.SSL_CERT_FILE
   if ca and ca ~= '' then args[#args + 1] = '--tls-ca-file=' .. ca end
   for key, value in pairs(stream.headers) do

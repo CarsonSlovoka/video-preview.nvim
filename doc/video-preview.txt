@@ -440,6 +440,26 @@ quality, selected, choices, retries and state. Transient states include
 resolving, buffering and reconnecting. Otherwise state may be nil.
 Press q to cancel pending work or stop playback.
 
+Network audio ~
+For audio-only and video with sound, mpv gets its own HTTP chunk hint
+when available, up to 4 MiB. The plugin also sets curl-max-request-size
+when supported. Older libraries may ignore the hint. In status().source,
+audio_request_size is the requested size in bytes. audio_fallbacks counts
+alternative audio attempts since opening the player.
+
+On HTTP 403 or audio load or seek failure, try another audio format,
+preferring the same language, then a combined stream. Video and audio
+share network.reconnect limits. A reported 429 or TLS verification error
+stops audio retries. If playback continues silently, check :messages
+and status().audio.error. Raw mpv diagnostics are not displayed.
+
+Run from the extracted directory. Replace URL with a trusted public URL.
+Turn down the volume first. Test video with sound (av) or only audio
+(audio). Each plays about 3 seconds at the start and after a seek.
+Use 0 to skip seeking. PASS checks timestamps, not speaker output. >sh
+    nvim --clean -i NONE -l scripts/check-video.lua 'URL' 60 av
+    nvim --clean -i NONE -l scripts/check-video.lua 'URL' 60 audio
+<
 HTTP video requests ~
 For HTTP(S) video with a valid yt-dlp chunk hint, FFmpeg uses request_size
 and short_seek_size if both options are available. The limit is 4 MiB.

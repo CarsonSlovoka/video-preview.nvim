@@ -3,6 +3,8 @@ return {
   net_size = 'Playback metadata exceeds 16 MiB',
   net_auth = 'Website requires sign-in or access permission',
   net_refused = 'Website refused the page lookup (HTTP 403)',
+  net_audio_forbidden = 'Audio stream request refused (HTTP 403)',
+  net_audio_silent = 'Continuing without audio. %s',
   net_video_forbidden = 'Video request refused (HTTP 403). Check stream access and FFmpeg HTTP support',
   net_rate_limited = 'Too many requests (HTTP 429). Wait before trying again',
   net_tls = 'Cannot verify the website certificate',

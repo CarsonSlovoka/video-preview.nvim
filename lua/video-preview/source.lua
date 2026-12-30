@@ -16,6 +16,7 @@ local M = {}
 ---@field quality string
 ---@field label string Host only, safe for the buffer name
 ---@field resolved? VideoPreview.Resolved
+---@field audio_fallbacks? integer Audio format changes since open
 ---@field fallbacks? integer Alternative formats tried since open or manual selection
 ---@field attempts integer Consecutive retries, reset after sustained progress
 ---@field last? number Last observed playback position
@@ -159,6 +160,43 @@ local function check_ranges(s, cat, ready)
   if ok then s.probe = job else ready() end
 end
 
+local curl_support = {}
+
+---Check only when a possible mpv input has a chunk hint. The curl backend
+---is optional, even between builds of the same mpv version.
+---@param s VideoPreview.Player
+---@param cat VideoPreview.Catalog
+---@param ready fun()
+local function check_audio_ranges(s, cat, ready)
+  local exe, epoch = s.cfg.audio.mpv, s.net.epoch
+  if not (s.force_audio or s.sound or #cat.variants == 0) then return ready() end
+  local streams = {}
+  for _, list in ipairs({ cat.sounds, cat.videos }) do
+    for _, stream in ipairs(list) do
+      if stream.chunk_size and (list == cat.sounds or stream.combined) then
+        streams[#streams + 1] = stream
+      end
+    end
+  end
+  if #streams == 0 then return ready() end
+  local function apply()
+    for _, stream in ipairs(streams) do stream.curl_ranges = curl_support[exe] end
+    ready()
+  end
+  if curl_support[exe] ~= nil then return apply() end
+  local ok, job = pcall(vim.system, { exe, '--no-config', '--no-load-scripts', '--list-options' }, {
+    env = media.environment(), clear_env = true, timeout = 3000,
+  }, vim.schedule_wrap(function(r)
+    if s.closed or s.net.epoch ~= epoch then return end
+    s.probe = nil
+    if r.code == 0 then
+      curl_support[exe] = (r.stdout or ''):find('%-%-curl%-max%-request%-size%s') ~= nil
+    end
+    apply()
+  end))
+  if ok then s.probe = job else ready() end
+end
+
 ---The player owns at most one active metadata job. All completions run
 ---on the main loop, including failure to spawn a tool.
 ---@param s VideoPreview.Player
@@ -190,7 +228,9 @@ function M.resolve(s, done)
         end)
         if s.probe then return end
       end
-      check_ranges(s, cat, function() done(result) end)
+      check_ranges(s, cat, function()
+        check_audio_ranges(s, cat, function() done(result) end)
+      end)
     end)
   end
   if net.route == 'site' then return site() end
@@ -227,4 +267,5 @@ end
 
 M.select = ytdlp.select
 M.alternative = ytdlp.alternative
+M.alternative_audio = ytdlp.alternative_audio
 return M

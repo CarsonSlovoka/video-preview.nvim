@@ -13,7 +13,13 @@ local spawn = uv.spawn
 local function has(args, x) assert(vim.tbl_contains(args, x), vim.inspect(args)) end
 uv.spawn = function(exe, opts, done)
   local args = opts.args
-  if exe == 'mpv' then
+  if exe == 'mpv' and vim.tbl_contains(args, '--list-options') then
+    has(args, '--no-config')
+  elseif exe == 'mpv' then
+    if args[#args]:find('audio%-ranges') then
+      has(args, '--stream-lavf-o=request_size=65536,short_seek_size=65536')
+      if vim.env.VP_MPV_CURL == '1' then has(args, '--curl-max-request-size=65536') end
+    end
     has(args, '--no-ytdl')
     has(args, '--cache-on-disk=no')
     has(args, '--demuxer-max-bytes=33554432')
@@ -202,6 +208,50 @@ assert(video.seek_to('25:30'))
 wait(function(s) return s.position > 1530.2 and s.speed == 1.5 end, 'late seek')
 stop()
 print('PASS 26:32 memory-only VOD at 1.5x and seek to 25:30')
+local acat = assert(yt.parse({
+  formats = {
+    { url = base .. '/good',    language = 'zh', vcodec = 'none', acodec = 'aac' },
+    { url = base .. '/foreign', language = 'fr', vcodec = 'none', acodec = 'aac' },
+    { url = base .. '/bad',     language = 'zh', vcodec = 'none', acodec = 'opus' },
+  }
+}, msg))
+local newer = assert(yt.alternative_audio(yt.select(acat, '720p')))
+assert(newer.audio.url == base .. '/good' and not yt.alternative_audio(newer))
+for _, solo in ipairs({ false, true }) do
+  for _, name in ipairs({ 'audio-retry', 'combined-audio', 'long-audio' }) do
+    local runs = launches[arg[1]]
+    assert(video.open(base .. '/' .. name, { source = 'site', audio = true, audio_only = solo, speed = 1.5 }))
+    wait(function(v) return v.audio.pts and v.audio.pts > 0.1 and v.position > 0.2 end, name)
+    local st = video.status()
+    assert(st.kind == (solo and 'audio' or 'video') and st.speed == 1.5)
+    assert(st.audio.enabled and not st.audio.error and not vim.inspect(st):find('secret'))
+    assert(st.source.fallbacks == 0 and launches[arg[1]] == runs + 1)
+    if name == 'long-audio' and st.source.audio_request_size then
+      assert(st.source.audio_request_size == 65536 and st.source.audio_fallbacks == 0)
+    else
+      assert(vim.env.VP_MPV_CURL ~= '1' or name ~= 'long-audio', 'mpv curl range failed')
+      assert(st.source.audio_fallbacks == 1)
+    end
+    local pos = name == 'long-audio' and 1530 or 4
+    assert(video.seek_to(pos))
+    wait(function(v) return v.position > pos + 0.2 and v.audio.pts and v.audio.pts > pos end, 'audio seek ' .. name)
+    print('PASS ' .. st.kind .. ' ' .. name .. ' at ' .. pos .. 's, audio fallbacks ' .. st.source.audio_fallbacks)
+    stop()
+  end
+end
+for _, name in ipairs({ 'audio-429', 'audio-blocked' }) do
+  local runs = launches[arg[1]]
+  assert(video.open(base .. '/' .. name, { source = 'site', audio = true }))
+  assert(vim.wait(7000, function() return #notices > 0 end))
+  local st = video.status()
+  assert(st and st.audio.error and not st.audio.enabled and not notices[1]:find('secret'), vim.inspect(notices))
+  assert(st.audio.error:find(name == 'audio-429' and '429' or '403'), st.audio.error)
+  assert(launches[arg[1]] == runs + (name == 'audio-429' and 1 or 2))
+  notices = {}
+  wait(function(v) return v.position > 0.1 end, 'silent fallback')
+  stop()
+end
+print('PASS classified audio HTTP 403/429, redaction and visible silent fallback')
 local variants = assert(yt.parse({
   formats = {
     { height = 360,  url = base .. '/low' },

@@ -425,6 +425,23 @@ direct 略過網站解析，或指定 site 強制解析網頁。quality 只覆�
 quality、selected、choices、retries 及 state。state 可為 resolving、
 buffering、reconnecting 或 nil。按 q 取消解析、重試或播放
 
+網路音訊 ~
+有聲影片和純音訊會將 HTTP 音訊分段提示交給 mpv，每次最多 4 MiB。
+若支援也會設定 curl-max-request-size。舊版函式庫可能忽略提示。
+status().source.audio_request_size 為送出的分段提示，單位為位元組。
+audio_fallbacks 記錄開啟後嘗試替代音軌的次數
+
+音軌收到 HTTP 403、載入或定位失敗時，優先嘗試同語言的其他音軌，
+最後才考慮合併串流。影音共用 network.reconnect 的重試上限。
+若 mpv 回報 429 或憑證驗證失敗，停止音訊重試。改為無聲播放時可查
+:messages 或 status().audio.error。外掛不顯示原始 mpv 訊息
+
+在解壓目錄執行，URL 換成可信任的公開網址。請先調低系統音量。
+av 測有聲影片，audio 只測音訊。開頭及跳轉後各約 3 秒，0 略過跳轉。
+PASS 代表時間戳有推進，喇叭是否出聲需自行確認 >sh
+    nvim --clean -i NONE -l scripts/check-video.lua 'URL' 60 av
+    nvim --clean -i NONE -l scripts/check-video.lua 'URL' 60 audio
+<
 HTTP 影像請求 ~
 若 yt-dlp 提供 HTTP(S) 影像的分段大小，且 FFmpeg 同時支援
 request_size 和 short_seek_size，會啟用分段讀取。每次最多 4 MiB，

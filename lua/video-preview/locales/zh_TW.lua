@@ -3,6 +3,8 @@ return {
   net_size = '播放資訊超過 16 MiB 上限',
   net_auth = '網站要求登入或存取權限',
   net_refused = '網站拒絕解析頁面（HTTP 403）',
+  net_audio_forbidden = '音訊串流請求遭拒（HTTP 403）',
+  net_audio_silent = '已改為無聲播放。%s',
   net_video_forbidden = '影像串流請求遭拒（HTTP 403），請確認存取權與 FFmpeg 的 HTTP 支援',
   net_rate_limited = '請求過於頻繁（HTTP 429），請稍後再試',
   net_tls = '無法驗證網站憑證',

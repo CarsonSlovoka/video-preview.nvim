@@ -7,6 +7,9 @@ local http = require('video-preview.http')
 ---@class VideoPreview.Audio
 ---@field tempo VideoPreview.Tempo
 ---@field pipe uv.uv_pipe_t Anonymous duplex JSON IPC
+---@field log? uv.uv_pipe_t mpv warnings, never forwarded or written to disk
+---@field http_error? string Classified error only
+---@field failing? boolean A terminal event is waiting for the warning pipe
 ---@field proc? uv.uv_process_t
 ---@field timer uv.uv_timer_t Startup, seek or delayed release timer
 ---@field generation integer Reject replies from an obsolete seek
@@ -47,6 +50,7 @@ function Audio:close()
   self.closed = true
   close(self.timer)
   close(self.pipe)
+  close(self.log)
   -- mpv also exits on IPC EOF. Do not leave a child behind on VimLeavePre.
   if self.proc and not self.proc:is_closing() then
     self.proc:kill('sigkill')
@@ -54,9 +58,43 @@ function Audio:close()
 end
 
 function Audio:fail(reason)
-  if self.closed then return end
-  self:close()
-  vim.schedule(function() self.failure(reason) end)
+  if self.closed or self.failing then return end
+  self.failing = true
+  local function finish()
+    if self.closed then return end
+    self:close()
+    vim.schedule(function() self.failure(self.http_error or reason) end)
+  end
+  -- IPC shutdown can arrive before the final line on stdout.
+  if self.log and not self.http_error then
+    vim.schedule(function() if not self.closed then vim.defer_fn(finish, 35) end end)
+  else
+    finish()
+  end
+end
+
+---mpv reports libavformat and curl HTTP failures at warning level. Inspect
+---only a bounded suffix across reads. Never copy a URL into a notification.
+---@param self VideoPreview.Audio
+local function listen(self)
+  local tail = ''
+  self.log:read_start(function(_, bytes)
+    if self.closed then return end
+    if not bytes then
+      close(self.log)
+      return
+    end
+    local text = (tail .. bytes):lower()
+    tail = text:sub(-96)
+    if text:find('http error 429') or text:find('429 too many requests') then
+      self.http_error = self.msg.net_rate_limited
+    elseif text:find('certificate verify failed') or text:find('certificate verification failed')
+        or text:find('ssl certificate problem') then
+      self.http_error = self.msg.net_tls
+    elseif not self.http_error and (text:find('http error 403') or text:find('403 forbidden')) then
+      self.http_error = self.msg.net_audio_forbidden
+    end
+  end)
 end
 
 function Audio:send(cmd, id)
@@ -159,6 +197,7 @@ function Audio:clock()
 end
 
 function Audio:message(msg, received)
+  if self.failing then return end
   local event, id = msg.event, msg.request_id
   if event == 'end-file' or event == 'shutdown' then
     return self:fail(self.msg.mpv_unavailable)
@@ -193,7 +232,7 @@ function Audio:message(msg, received)
       return self:fail(self.msg.mpv_output)
     end
     self.timer:stop()
-    self.loaded = true
+    self.loaded, self.http_error = true, nil
     self:send({ 'observe_property', 1, 'audio-pts' })
     if self.network then self:send({ 'observe_property', 6, 'paused-for-cache' }) end
     if self.solo then
@@ -248,7 +287,7 @@ function Audio.open(path, cfg, failure, solo, msg, network, tempo)
     if k ~= 'FFREPORT' then env[#env + 1] = k .. '=' .. v end
   end
   local args = {
-    '--no-config', '--no-load-scripts', '--no-ytdl', '--no-terminal',
+    '--no-config', '--no-load-scripts', '--no-ytdl',
     '--no-autoload-files', '--no-embeddedfonts', '--no-save-watch-history',
     '--no-video', '--audio-display=no', '--audio-file-auto=no',
     '--no-sub', '--sub-auto=no', '--no-osc', '--osd-level=0',
@@ -261,9 +300,11 @@ function Audio.open(path, cfg, failure, solo, msg, network, tempo)
     '--input-ipc-client=fd://3',
   }
   if network then
+    vim.list_extend(args, { '--no-input-terminal', '--no-msg-color', '--msg-level=all=warn' })
     vim.list_extend(args, http.mpv(path, network))
     path = path.url
   else
+    args[#args + 1] = '--no-terminal'
     args[#args + 1] = '--cache=no'
   end
   vim.list_extend(args, { '--', path })
@@ -286,8 +327,16 @@ function Audio.open(path, cfg, failure, solo, msg, network, tempo)
     self:close()
     return nil, msg.mpv_pipe_open
   end
+  if network then
+    self.log = uv.new_pipe(false)
+    if not self.log then
+      uv.fs_close(fds[2])
+      self:close()
+      return nil, msg.mpv_pipe_create
+    end
+  end
   local ok, child = pcall(uv.spawn, cfg.mpv, {
-    args = args, env = env, stdio = { nil, nil, nil, fds[2] },
+    args = args, env = env, stdio = { nil, self.log, nil, fds[2] },
   }, function()
     close(self.proc)
     self:fail(msg.mpv_exit)
@@ -298,6 +347,7 @@ function Audio.open(path, cfg, failure, solo, msg, network, tempo)
     return nil, msg.mpv_start
   end
   self.proc = child
+  if self.log then listen(self) end
   self:timeout()
   local reading = self.pipe:read_start(function(err, data)
     if self.closed then return end
