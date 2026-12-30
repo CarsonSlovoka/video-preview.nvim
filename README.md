@@ -271,26 +271,90 @@ nvim --clean -i NONE -l scripts/check-video.lua 'https://www.youtube.com/watch?v
 
 請只開啟可信任的網址。站點解析、轉址及播放清單內的媒體請求可能連往其他主機或區域網路。播放器名稱和公開狀態不列出簽名串流網址，原始網址仍可能留在 Neovim 的指令歷史、剪貼簿或系統的程序參數。避免在網址嵌入密碼，敏感連結可從 Lua 變數傳入。作業系統、終端機與第三方工具自己的檔案操作不在插件控制範圍內
 
-## 安裝或更新插件
+## 安裝
 
 使用 Neovim 內建的套件目錄即可，不需要其他插件管理器
 
-在下載 ZIP 的目錄執行以下指令，適用於使用預設資料目錄的 macOS 和 Linux
+```lua
+vim.pack.add({ "https://github.com/CarsonSlovoka/video-preview.nvim" })
 
-```sh
-dest="${XDG_DATA_HOME:-$HOME/.local/share}/${NVIM_APPNAME:-nvim}/site/pack/local/start"
-mkdir -p "$dest"
-unzip video-preview.nvim-speed-unreleased.zip -d "$dest"
-```
+-- require('video-preview').setup({ language = "en" }) -- 這樣即可
+require('video-preview').setup({ 
+  language = "zh-TW" 
+  max_width = 4096,
+  max_height = 2160,
 
-若已安裝舊版，解壓縮時確認覆蓋同名檔案，完成後重新啟動 Neovim
+  zoom = {
+    min = 5,
+    max = 400,
+    initial = 100,
+    step = 5,
+  },
 
-更新時請解壓縮整個插件目錄，包含 `lua/video-preview/`、`plugin/` 和 `doc/`。保留原本的預設語言與按鍵，新增 `S` 切換來源畫質，`,`、`.`、`s`、`Backspace` 控制倍速
+  alpha = 100,
+  alpha_step = 5,
 
-若有自訂資料目錄，可以在 Neovim 查詢實際安裝位置
+  audio = {
+    volume = 50,
+    volume_min = 0,
+    volume_max = 400,
+    volume_step = 5,
+    enabled = true
+  },
 
-```vim
-:lua print(vim.fn.stdpath('data') .. '/site/pack/local/start')
+  default_keymaps = true,
+  keymaps = {
+    -- 播放
+    help = '?',
+    toggle = '<Space>',
+    seek_backward = 'h',
+    seek_forward = 'l',
+    seek_to = 't',
+    restart = 'r',
+    escape = '<Esc>',
+    stop = 'q',
+
+    -- 畫面與縮放
+    fullscreen = 'f',
+    toggle_info = 'i',
+    zoom_out = '<lt>',
+    zoom_in = '>',
+    zoom_reset = '=',
+
+    -- 可視區
+    pan_left = { '<Left>', '[' },
+    pan_right = { '<Right>', ']' },
+    pan_up = '<Up>',
+    pan_down = '<Down>',
+    pan_reset = '<Home>',
+
+    -- 解析度與不透明度
+    quality_down = 'J',
+    quality_up = 'K',
+    quality_reset = 'R',
+    alpha_down = 'a',
+    alpha_up = 'A',
+    alpha_reset = '0',
+
+    -- 聲音與影音偏移
+    mute = 'm',
+    volume_up = '+',
+    volume_down = '-',
+    -- offset_backward = '[',
+    -- offset_forward = ']',
+    offset_backward = false,
+    offset_forward = false,
+    offset_reset = '<Bslash>',
+  },
+  -- network = {}
+
+  speed = { min = 0.1, max = 8, initial = 1, step = 0.25 },
+})
+
+local video = require('video-preview')
+vim.keymap.set('n', '<leader>gx', function()
+  video.open_under_cursor({ audio = true })
+end)
 ```
 
 ## 介面語言
